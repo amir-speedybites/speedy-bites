@@ -22,6 +22,16 @@ export const orderStatusEnum = pgEnum("order_status", [
   "cancelled",
 ]);
 
+export const paymentMethodEnum = pgEnum("payment_method", ["cod", "online"]);
+
+export const settlementMethodEnum = pgEnum("settlement_method", [
+  "jazzcash",
+  "easypaisa",
+  "sadapay",
+]);
+
+export const settlementStatusEnum = pgEnum("settlement_status", ["pending", "confirmed"]);
+
 export const riderStatusEnum = pgEnum("rider_status", ["pending", "approved", "rejected"]);
 
 export const restaurants = pgTable("restaurants", {
@@ -77,10 +87,28 @@ export const orders = pgTable("orders", {
   status: orderStatusEnum("status").notNull().default("new"),
   riderId: integer("rider_id"),
   riderName: text("rider_name").notNull().default(""),
+  // Part 2 — customer payment: "cod" (default) ya "online" (manual transfer).
+  paymentMethod: paymentMethodEnum("payment_method").notNull().default("cod"),
+  paymentTxnId: text("payment_txn_id").notNull().default(""),
   createdAt: timestamp("created_at")
     .notNull()
     .$defaultFn(() => new Date()),
   updatedAt: timestamp("updated_at")
     .notNull()
     .$defaultFn(() => new Date()),
+});
+
+// Part 2 — rider settlement requests (rider → owner, online payment).
+export const settlements = pgTable("settlements", {
+  id: serial("id").primaryKey(),
+  riderId: integer("rider_id").notNull(),
+  riderName: text("rider_name").notNull().default(""),
+  method: settlementMethodEnum("method").notNull(),
+  txnId: text("txn_id").notNull(),
+  amount: integer("amount").notNull(),
+  status: settlementStatusEnum("status").notNull().default("pending"),
+  createdAt: timestamp("created_at")
+    .notNull()
+    .$defaultFn(() => new Date()),
+  confirmedAt: timestamp("confirmed_at"),
 });

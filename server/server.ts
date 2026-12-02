@@ -63,6 +63,8 @@ const OWNER_ONLY_ACTIONS = new Set([
   "applyBusinessSettings",
   "listOrders",
   "listRiders",
+  "listSettlements",
+  "confirmSettlement",
 ]);
 
 type ActionDef = {

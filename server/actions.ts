@@ -35,8 +35,21 @@ function defineAction<T extends ActionSpec>(spec: T) {
     handler: spec.handler,
   };
 }
-import { asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
 import * as schema from "./schema";
+
+// Part 2 — business constants.
+// Rider cash limit: pending cash Rs 5000 hote hi naye orders band.
+// Rider pay: har delivered order par fix Rs 100.
+// Online payment number: JazzCash / Easypaisa / SadaPay — teeno par aik hi number.
+export const RIDER_CASH_LIMIT = 5000;
+export const RIDER_PAY_PER_ORDER = 100;
+export const PAYMENT_NUMBER = "03034351355";
+export const PAYMENT_METHOD_LABELS: Record<string, string> = {
+  jazzcash: "JazzCash",
+  easypaisa: "Easypaisa",
+  sadapay: "SadaPay",
+};
 
 const okResponse = z.object({ ok: z.literal(true) });
 
@@ -66,6 +79,22 @@ const riderShape = z.object({
   vehicle: z.string(),
   area: z.string(),
   status: z.enum(["pending", "approved", "rejected"]),
+  created_at: z.string(),
+  // Part 2 — rider ka cash hisaab (computed, neeche riderMoney se).
+  pending_cash: z.number(),
+  delivered_count: z.number(),
+  earnings: z.number(),
+  blocked: z.boolean(),
+});
+
+const settlementShape = z.object({
+  id: z.number(),
+  rider_id: z.number(),
+  rider_name: z.string(),
+  method: z.enum(["jazzcash", "easypaisa", "sadapay"]),
+  txn_id: z.string(),
+  amount: z.number(),
+  status: z.enum(["pending", "confirmed"]),
   created_at: z.string(),
 });
 
@@ -98,10 +127,89 @@ const orderShape = z.object({
   ]),
   rider_id: z.number().nullable(),
   rider_name: z.string(),
+  payment_method: z.enum(["cod", "online"]),
+  payment_txn_id: z.string(),
   created_at: z.string(),
 });
 
 type OrderRow = typeof schema.orders.$inferSelect;
+type SettlementRow = typeof schema.settlements.$inferSelect;
+
+function toSettlement(row: SettlementRow): z.infer<typeof settlementShape> {
+  return {
+    id: row.id,
+    rider_id: row.riderId,
+    rider_name: row.riderName,
+    method: row.method,
+    txn_id: row.txnId,
+    amount: row.amount,
+    status: row.status,
+    created_at: row.createdAt.toISOString(),
+  };
+}
+
+// Part 2 — rider ka cash hisaab.
+// pending_cash = delivered COD orders ka total (rider ke paas cash) −
+// confirmed settlements. Online-paid orders mein rider cash nahi leta,
+// is liye wo pending mein nahi aate. Earnings = delivered orders × Rs 100.
+async function riderMoney(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  db: any,
+  riderId: number,
+): Promise<{
+  pendingCash: number;
+  deliveredCount: number;
+  earnings: number;
+  blocked: boolean;
+}> {
+  const ords: (typeof schema.orders.$inferSelect)[] = await db
+    .select()
+    .from(schema.orders)
+    .where(eq(schema.orders.riderId, riderId));
+  const delivered = ords.filter((o) => o.status === "delivered");
+  const codCash = delivered
+    .filter((o) => o.paymentMethod === "cod")
+    .reduce((s, o) => s + o.total, 0);
+  const settledRows: (typeof schema.settlements.$inferSelect)[] = await db
+    .select()
+    .from(schema.settlements)
+    .where(
+      and(
+        eq(schema.settlements.riderId, riderId),
+        eq(schema.settlements.status, "confirmed"),
+      ),
+    );
+  const settledTotal = settledRows.reduce((s, x) => s + x.amount, 0);
+  const pendingCash = Math.max(0, codCash - settledTotal);
+  const deliveredCount = delivered.length;
+  return {
+    pendingCash,
+    deliveredCount,
+    earnings: deliveredCount * RIDER_PAY_PER_ORDER,
+    blocked: pendingCash >= RIDER_CASH_LIMIT,
+  };
+}
+
+async function toRider(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  db: any,
+  row: typeof schema.riders.$inferSelect,
+): Promise<z.infer<typeof riderShape>> {
+  const money = await riderMoney(db, row.id);
+  return {
+    id: row.id,
+    name: row.name,
+    phone: row.phone,
+    vehicle: row.vehicle,
+    area: row.area,
+    status: row.status,
+    created_at: row.createdAt.toISOString(),
+    pending_cash: money.pendingCash,
+    delivered_count: money.deliveredCount,
+    earnings: money.earnings,
+    blocked: money.blocked,
+  };
+}
 
 function toOrder(row: OrderRow): z.infer<typeof orderShape> {
   let items: z.infer<typeof orderItemShape>[] = [];
@@ -138,6 +246,8 @@ function toOrder(row: OrderRow): z.infer<typeof orderShape> {
     status: row.status,
     rider_id: row.riderId,
     rider_name: row.riderName,
+    payment_method: row.paymentMethod,
+    payment_txn_id: row.paymentTxnId,
     created_at: row.createdAt.toISOString(),
   };
 }
@@ -197,7 +307,7 @@ export const Actions = {
 
   placeOrder: defineAction({
     description:
-      "Places a cash-on-delivery order from a customer and returns the new order id and total.",
+      "Places an order from a customer — Cash on Delivery ya Online payment (JazzCash / Easypaisa / SadaPay) — and returns the new order id and total.",
     request: z.object({
       customer_name: z.string().trim().min(1).max(80),
       customer_phone: z.string().trim().min(7).max(20),
@@ -214,10 +324,17 @@ export const Actions = {
         .min(1)
         .max(50),
       note: z.string().trim().max(300).default(""),
+      payment_method: z.enum(["cod", "online"]).default("cod"),
+      payment_txn_id: z.string().trim().max(100).default(""),
     }),
     response: z.object({ order_id: z.number(), total: z.number() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
+      if (args.payment_method === "online" && args.payment_txn_id.length < 3) {
+        throw new Error(
+          "Online payment ke liye transaction ID likhein — JazzCash / Easypaisa / SadaPay par payment bhej kar us ki ID yahan daalein.",
+        );
+      }
       const restRows = await db
         .select()
         .from(schema.restaurants)
@@ -265,6 +382,8 @@ export const Actions = {
           total,
           note: args.note,
           status: "new",
+          paymentMethod: args.payment_method,
+          paymentTxnId: args.payment_txn_id,
           createdAt: now,
           updatedAt: now,
         })
@@ -333,7 +452,7 @@ export const Actions = {
   }),
 
   listRiders: defineAction({
-    description: "Lists all rider registrations with their approval status.",
+    description: "Lists all rider registrations with their approval status, pending cash, earnings and cash-limit block.",
     request: z.object({}),
     response: z.object({ riders: z.array(riderShape) }),
     async handler(ctx) {
@@ -342,17 +461,9 @@ export const Actions = {
         .select()
         .from(schema.riders)
         .orderBy(desc(schema.riders.id));
-      return {
-        riders: rows.map((r) => ({
-          id: r.id,
-          name: r.name,
-          phone: r.phone,
-          vehicle: r.vehicle,
-          area: r.area,
-          status: r.status,
-          created_at: r.createdAt.toISOString(),
-        })),
-      };
+      const riders: z.infer<typeof riderShape>[] = [];
+      for (const r of rows) riders.push(await toRider(db, r));
+      return { riders };
     },
   }),
 
@@ -451,6 +562,12 @@ export const Actions = {
       if (!rider) throw new Error("Rider nahi mila.");
       if (rider.status !== "approved")
         throw new Error("Sirf approved rider ko order diya ja sakta hai.");
+      // Part 2 — cash limit: pending cash Rs 5000 hote hi naye orders band.
+      const money = await riderMoney(db, rider.id);
+      if (money.blocked)
+        throw new Error(
+          `Is rider ka cash Rs ${money.pendingCash} ho gaya hai (limit Rs ${RIDER_CASH_LIMIT}) — pehle settlement karein, phir order dein.`,
+        );
       await db
         .update(schema.orders)
         .set({
@@ -459,6 +576,156 @@ export const Actions = {
           updatedAt: new Date(),
         })
         .where(eq(schema.orders.id, args.order_id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  riderDashboard: defineAction({
+    description:
+      "Rider apna hisaab dekhta hai — pending cash, delivered orders, kamai (Rs 100/order), cash-limit block aur settlement history. Payment number bhi batata hai.",
+    request: z.object({ phone: z.string().trim().min(7).max(20) }),
+    response: z.object({
+      rider: riderShape,
+      pending_cash: z.number(),
+      delivered_count: z.number(),
+      earnings: z.number(),
+      blocked: z.boolean(),
+      cash_limit: z.number(),
+      pay_per_order: z.number(),
+      payment_number: z.string(),
+      payment_methods: z.array(
+        z.object({ key: z.string(), label: z.string() }),
+      ),
+      settlements: z.array(settlementShape),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.riders)
+        .where(eq(schema.riders.phone, args.phone))
+        .limit(1);
+      const rider = rows[0];
+      if (!rider)
+        throw new Error(
+          "Is number par koi rider registration nahi mili. Pehle Rider banein tab se register karein.",
+        );
+      const money = await riderMoney(db, rider.id);
+      const settles = await db
+        .select()
+        .from(schema.settlements)
+        .where(eq(schema.settlements.riderId, rider.id))
+        .orderBy(desc(schema.settlements.id))
+        .limit(20);
+      return {
+        rider: await toRider(db, rider),
+        pending_cash: money.pendingCash,
+        delivered_count: money.deliveredCount,
+        earnings: money.earnings,
+        blocked: money.blocked,
+        cash_limit: RIDER_CASH_LIMIT,
+        pay_per_order: RIDER_PAY_PER_ORDER,
+        payment_number: PAYMENT_NUMBER,
+        payment_methods: Object.entries(PAYMENT_METHOD_LABELS).map(
+          ([key, label]) => ({ key, label }),
+        ),
+        settlements: settles.map(toSettlement),
+      };
+    },
+  }),
+
+  submitSettlement: defineAction({
+    description:
+      "Rider online payment bhej kar us ki transaction ID darj karta hai — JazzCash / Easypaisa / SadaPay. Owner confirm kare ga.",
+    request: z.object({
+      rider_id: z.number().int().positive(),
+      method: z.enum(["jazzcash", "easypaisa", "sadapay"]),
+      txn_id: z.string().trim().min(3).max(100),
+      amount: z.number().int().positive(),
+    }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.riders)
+        .where(eq(schema.riders.id, args.rider_id))
+        .limit(1);
+      const rider = rows[0];
+      if (!rider) throw new Error("Rider nahi mila.");
+      if (rider.status !== "approved")
+        throw new Error("Sirf approved rider settlement bhej sakta hai.");
+      const money = await riderMoney(db, rider.id);
+      if (args.amount > money.pendingCash)
+        throw new Error(
+          `Amount pending cash (Rs ${money.pendingCash}) se zyada nahi ho sakti.`,
+        );
+      const inserted = await db
+        .insert(schema.settlements)
+        .values({
+          riderId: rider.id,
+          riderName: rider.name,
+          method: args.method,
+          txnId: args.txn_id,
+          amount: args.amount,
+          status: "pending",
+        })
+        .returning({ id: schema.settlements.id });
+      const row = inserted[0];
+      if (!row) throw new Error("Settlement save nahi ho saki.");
+      ctx.invalidateQueries();
+      return { id: row.id };
+    },
+  }),
+
+  listSettlements: defineAction({
+    description:
+      "Owner ke liye settlement requests ki list — pending pehle, phir confirmed.",
+    request: z.object({
+      status: z.enum(["pending", "confirmed"]).optional(),
+    }),
+    response: z.object({ settlements: z.array(settlementShape) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = args.status
+        ? await db
+            .select()
+            .from(schema.settlements)
+            .where(eq(schema.settlements.status, args.status))
+            .orderBy(desc(schema.settlements.id))
+            .limit(100)
+        : await db
+            .select()
+            .from(schema.settlements)
+            .orderBy(desc(schema.settlements.id))
+            .limit(100);
+      return { settlements: rows.map(toSettlement) };
+    },
+  }),
+
+  confirmSettlement: defineAction({
+    description:
+      "Owner settlement confirm karta hai — rider ka pending cash utni amount se kam ho jata hai aur rider dobara orders le sakta hai.",
+    request: z.object({
+      settlement_id: z.number().int().positive(),
+    }),
+    response: okResponse,
+    handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.settlements)
+        .where(eq(schema.settlements.id, args.settlement_id))
+        .limit(1);
+      const s = rows[0];
+      if (!s) throw new Error("Settlement nahi mili.");
+      if (s.status === "confirmed")
+        throw new Error("Ye settlement pehle hi confirm ho chuki hai.");
+      await db
+        .update(schema.settlements)
+        .set({ status: "confirmed", confirmedAt: new Date() })
+        .where(eq(schema.settlements.id, args.settlement_id));
       ctx.invalidateQueries();
       return { ok: true };
     },

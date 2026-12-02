@@ -52,6 +52,40 @@ call "listOrders delivered" listOrders '{"limit":100}' '"delivered":1' jar
 call "listOrders revenue 1500" listOrders '{"limit":100}' '"revenue_today":1500' jar
 call "trackOrders delivered" trackOrders '{"phone":"03001234567"}' '"status":"delivered"'
 call "applyBusinessSettings" applyBusinessSettings '{}' '"ok":true' jar
+echo "== part 2: rider cash, 5000 limit, settlement, online payment =="
+call "riderDashboard pending 1500" riderDashboard '{"phone":"03009876543"}' '"pending_cash":1500'
+call "riderDashboard earnings 100" riderDashboard '{"phone":"03009876543"}' '"earnings":100'
+call "riderDashboard not blocked" riderDashboard '{"phone":"03009876543"}' '"blocked":false'
+call "listRiders pending cash" listRiders '{}' '"pending_cash":1500' jar
+call "placeOrder online no txn" placeOrder '{"customer_name":"Ahmed Test","customer_phone":"03001234567","address":"DHA Phase 5, House 12","area":"DHA Lahore","restaurant_id":1,"items":[{"menu_item_id":1,"qty":1}],"payment_method":"online","payment_txn_id":""}' 'transaction ID'
+call "placeOrder online" placeOrder '{"customer_name":"Ahmed Test","customer_phone":"03001234567","address":"DHA Phase 5, House 12","area":"DHA Lahore","restaurant_id":1,"items":[{"menu_item_id":1,"qty":1}],"payment_method":"online","payment_txn_id":"JC987654"}' '"order_id":3' jar
+call "placeOrder online total 550" placeOrder '{"customer_name":"Ahmed Test","customer_phone":"03001234567","address":"DHA Phase 5, House 12","area":"DHA Lahore","restaurant_id":1,"items":[{"menu_item_id":1,"qty":1}],"payment_method":"online","payment_txn_id":"JC987655"}' '"order_id":4' jar
+call "assignRider order3 online" assignRider '{"order_id":3,"rider_id":1}' '"ok":true' jar
+call "setOrderStatus order3 delivered" setOrderStatus '{"order_id":3,"status":"delivered"}' '"ok":true' jar
+call "riderDashboard online adds no cash" riderDashboard '{"phone":"03009876543"}' '"pending_cash":1500'
+call "riderDashboard earnings 200" riderDashboard '{"phone":"03009876543"}' '"earnings":200'
+call "addMenuItem Biryani Platter 5000" addMenuItem '{"restaurant_id":1,"name":"Biryani Platter","description":"Family platter","price":5000}' '"id":3' jar
+call "placeOrder COD big" placeOrder '{"customer_name":"Ahmed Test","customer_phone":"03001234567","address":"DHA Phase 5, House 12","area":"DHA Lahore","restaurant_id":1,"items":[{"menu_item_id":3,"qty":1}]}' '"order_id":5' jar
+call "assignRider order5" assignRider '{"order_id":5,"rider_id":1}' '"ok":true' jar
+call "setOrderStatus order5 delivered" setOrderStatus '{"order_id":5,"status":"delivered"}' '"ok":true' jar
+call "riderDashboard pending 6650" riderDashboard '{"phone":"03009876543"}' '"pending_cash":6650'
+call "riderDashboard blocked" riderDashboard '{"phone":"03009876543"}' '"blocked":true'
+call "placeOrder COD small" placeOrder '{"customer_name":"Ahmed Test","customer_phone":"03001234567","address":"DHA Phase 5, House 12","area":"DHA Lahore","restaurant_id":1,"items":[{"menu_item_id":1,"qty":1}]}' '"order_id":6' jar
+call "assignRider blocked by cash limit" assignRider '{"order_id":6,"rider_id":1}' 'limit Rs 5000' jar
+call "submitSettlement too much" submitSettlement '{"rider_id":1,"method":"jazzcash","txn_id":"TXN999","amount":99999}' 'zyada nahi ho sakti'
+call "submitSettlement" submitSettlement '{"rider_id":1,"method":"jazzcash","txn_id":"TXN12345","amount":6650}' '"id":1'
+call "listSettlements pending" listSettlements '{}' 'TXN12345' jar
+call "riderDashboard pending before confirm" riderDashboard '{"phone":"03009876543"}' '"pending_cash":6650'
+call "confirmSettlement" confirmSettlement '{"settlement_id":1}' '"ok":true' jar
+call "riderDashboard pending 0 after confirm" riderDashboard '{"phone":"03009876543"}' '"pending_cash":0'
+call "riderDashboard unblocked" riderDashboard '{"phone":"03009876543"}' '"blocked":false'
+call "assignRider order6 after settlement" assignRider '{"order_id":6,"rider_id":1}' '"ok":true' jar
+call "setOrderStatus order6 delivered" setOrderStatus '{"order_id":6,"status":"delivered"}' '"ok":true' jar
+call "riderDashboard pending 550" riderDashboard '{"phone":"03009876543"}' '"pending_cash":550'
+call "riderDashboard earnings 400" riderDashboard '{"phone":"03009876543"}' '"earnings":400'
+call "listSettlements confirmed" listSettlements '{"status":"confirmed"}' 'TXN12345' jar
+call "confirmSettlement twice fails" confirmSettlement '{"settlement_id":1}' 'pehle hi confirm' jar
+call "listSettlements anon 403" listSettlements '{}' 'Owner PIN zaroori hai'
 echo "== validation / errors =="
 call "bad phone validation" placeOrder '{"customer_name":"X","customer_phone":"12","address":"DHA Phase 5","restaurant_id":1,"items":[{"menu_item_id":1,"qty":1}]}' 'invalid args'
 call "unknown action" nope '{}' 'Unknown action'

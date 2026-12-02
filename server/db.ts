@@ -36,6 +36,18 @@ const MIGRATION_STATEMENTS: string[] = [
     CREATE TYPE rider_status AS ENUM ('pending', 'approved', 'rejected');
   EXCEPTION WHEN duplicate_object THEN null;
   END $$`,
+  `DO $$ BEGIN
+    CREATE TYPE payment_method AS ENUM ('cod', 'online');
+  EXCEPTION WHEN duplicate_object THEN null;
+  END $$`,
+  `DO $$ BEGIN
+    CREATE TYPE settlement_method AS ENUM ('jazzcash', 'easypaisa', 'sadapay');
+  EXCEPTION WHEN duplicate_object THEN null;
+  END $$`,
+  `DO $$ BEGIN
+    CREATE TYPE settlement_status AS ENUM ('pending', 'confirmed');
+  EXCEPTION WHEN duplicate_object THEN null;
+  END $$`,
   `CREATE TABLE IF NOT EXISTS restaurants (
     id SERIAL PRIMARY KEY,
     name TEXT NOT NULL,
@@ -87,6 +99,22 @@ const MIGRATION_STATEMENTS: string[] = [
   `CREATE INDEX IF NOT EXISTS orders_restaurant_id_idx ON orders (restaurant_id)`,
   `CREATE INDEX IF NOT EXISTS orders_customer_phone_idx ON orders (customer_phone)`,
   `CREATE INDEX IF NOT EXISTS orders_status_idx ON orders (status)`,
+  // Part 2 — online payment columns + settlements table.
+  `ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_method payment_method NOT NULL DEFAULT 'cod'`,
+  `ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_txn_id TEXT NOT NULL DEFAULT ''`,
+  `CREATE TABLE IF NOT EXISTS settlements (
+    id SERIAL PRIMARY KEY,
+    rider_id INTEGER NOT NULL,
+    rider_name TEXT NOT NULL DEFAULT '',
+    method settlement_method NOT NULL,
+    txn_id TEXT NOT NULL,
+    amount INTEGER NOT NULL,
+    status settlement_status NOT NULL DEFAULT 'pending',
+    created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    confirmed_at TIMESTAMP
+  )`,
+  `CREATE INDEX IF NOT EXISTS settlements_rider_id_idx ON settlements (rider_id)`,
+  `CREATE INDEX IF NOT EXISTS settlements_status_idx ON settlements (status)`,
 ];
 
 async function migrate(db: AppDb): Promise<void> {
