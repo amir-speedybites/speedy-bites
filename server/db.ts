@@ -1,0 +1,119 @@
+// Speedy Bites — database layer (standalone deploy).
+//
+// Production: Neon Postgres via DATABASE_URL (drizzle-orm/node-postgres).
+// Local testing: embedded PGlite (PG_LITE=1 ya DATABASE_URL=pglite:<dir>)
+// — asal Postgres engine, wahi dialect, koi server install nahi chahiye.
+//
+// SQLite fallback jaan-boojh kar nahi rakha: production Postgres hai, aur
+// do dialects ka matlab hota do schema + do actions copies — drift ka
+// khatra. PGlite local testing ke liye kaafi hai.
+
+import { drizzle as drizzlePg, type NodePgDatabase } from "drizzle-orm/node-postgres";
+import { drizzle as drizzlePglite, type PgliteDatabase } from "drizzle-orm/pglite";
+import { sql } from "drizzle-orm";
+import { Pool } from "pg";
+import { PGlite } from "@electric-sql/pglite";
+import * as schema from "./schema";
+
+export type AppDb = NodePgDatabase<typeof schema> | PgliteDatabase<typeof schema>;
+
+export type DbKind = "postgres" | "pglite";
+
+export interface DbHandle {
+  db: AppDb;
+  kind: DbKind;
+  close: () => Promise<void>;
+}
+
+// Postgres prepared statements allow only ONE command each, so the
+// migration is a list of single statements, executed in order.
+const MIGRATION_STATEMENTS: string[] = [
+  `DO $$ BEGIN
+    CREATE TYPE order_status AS ENUM ('new', 'accepted', 'preparing', 'on_the_way', 'delivered', 'cancelled');
+  EXCEPTION WHEN duplicate_object THEN null;
+  END $$`,
+  `DO $$ BEGIN
+    CREATE TYPE rider_status AS ENUM ('pending', 'approved', 'rejected');
+  EXCEPTION WHEN duplicate_object THEN null;
+  END $$`,
+  `CREATE TABLE IF NOT EXISTS restaurants (
+    id SERIAL PRIMARY KEY,
+    name TEXT NOT NULL,
+    area TEXT NOT NULL DEFAULT '',
+    cuisine TEXT NOT NULL DEFAULT '',
+    delivery_fee INTEGER NOT NULL DEFAULT 150,
+    min_order INTEGER NOT NULL DEFAULT 0,
+    is_open INTEGER NOT NULL DEFAULT 1,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE TABLE IF NOT EXISTS menu_items (
+    id SERIAL PRIMARY KEY,
+    restaurant_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    price INTEGER NOT NULL,
+    available INTEGER NOT NULL DEFAULT 1,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE TABLE IF NOT EXISTS riders (
+    id SERIAL PRIMARY KEY,
+    name TEXT NOT NULL,
+    phone TEXT NOT NULL,
+    vehicle TEXT NOT NULL DEFAULT 'Bike',
+    area TEXT NOT NULL DEFAULT '',
+    status rider_status NOT NULL DEFAULT 'pending',
+    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE TABLE IF NOT EXISTS orders (
+    id SERIAL PRIMARY KEY,
+    customer_name TEXT NOT NULL,
+    customer_phone TEXT NOT NULL,
+    address TEXT NOT NULL,
+    area TEXT NOT NULL DEFAULT '',
+    restaurant_id INTEGER NOT NULL,
+    restaurant_name TEXT NOT NULL,
+    items_json TEXT NOT NULL,
+    subtotal INTEGER NOT NULL,
+    delivery_fee INTEGER NOT NULL,
+    total INTEGER NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    status order_status NOT NULL DEFAULT 'new',
+    rider_id INTEGER,
+    rider_name TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE INDEX IF NOT EXISTS menu_items_restaurant_id_idx ON menu_items (restaurant_id)`,
+  `CREATE INDEX IF NOT EXISTS orders_restaurant_id_idx ON orders (restaurant_id)`,
+  `CREATE INDEX IF NOT EXISTS orders_customer_phone_idx ON orders (customer_phone)`,
+  `CREATE INDEX IF NOT EXISTS orders_status_idx ON orders (status)`,
+];
+
+async function migrate(db: AppDb): Promise<void> {
+  for (const stmt of MIGRATION_STATEMENTS) {
+    await db.execute(sql.raw(stmt));
+  }
+}
+
+export async function openDb(): Promise<DbHandle> {
+  const databaseUrl = process.env.DATABASE_URL ?? "";
+  if (process.env.PG_LITE === "1" || databaseUrl.startsWith("pglite:")) {
+    const dataDir = databaseUrl.startsWith("pglite:")
+      ? databaseUrl.slice("pglite:".length) || undefined
+      : process.env.PG_LITE_DIR || undefined;
+    const client = new PGlite(dataDir);
+    await client.waitReady;
+    const db = drizzlePglite(client, { schema });
+    await migrate(db);
+    return { db, kind: "pglite", close: async () => client.close() };
+  }
+  if (!databaseUrl) {
+    throw new Error(
+      "DATABASE_URL set nahi hai. Production mein Neon ka connection string dein, ya local testing ke liye PG_LITE=1 lagayein.",
+    );
+  }
+  const pool = new Pool({ connectionString: databaseUrl, max: 5 });
+  const db = drizzlePg(pool, { schema });
+  await migrate(db);
+  return { db, kind: "postgres", close: async () => pool.end() };
+}

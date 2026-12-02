@@ -1,0 +1,23 @@
+{
+  "dependencies": {
+    "@electric-sql/pglite": "0.6.1",
+    "drizzle-orm": "0.45.2",
+    "pg": "8.23.1",
+    "zod": "4.4.3"
+  },
+  "description": "Speedy Bites food-delivery app — standalone deploy (Render + Neon Postgres). Client + /actions server, Bun runtime.",
+  "name": "speedy-bites-standalone",
+  "private": true,
+  "scripts": {
+    "build-client": "bun tools/build-client.mjs",
+    "dev": "PG_LITE=1 OWNER_PIN=1234 bun run server/server.ts",
+    "start": "bun run server/server.ts",
+    "sync-actions": "bun tools/sync-actions.mjs"
+  },
+  "type": "module",
+  "version": "1.0.0",
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "@types/pg": "^8.23.1"
+  }
+}

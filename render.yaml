@@ -1,0 +1,17 @@
+# Speedy Bites — Render Blueprint (free web service, Docker runtime).
+# Deploy: Render dashboard -> New -> Blueprint -> is repo ko connect karein.
+# DATABASE_URL aur OWNER_PIN dashboard mein set hote hain (sync: false).
+services:
+  - type: web
+    name: speedy-bites
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: OWNER_PIN
+        sync: false
