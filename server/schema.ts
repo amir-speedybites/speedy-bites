@@ -17,6 +17,7 @@ export const orderStatusEnum = pgEnum("order_status", [
   "new",
   "accepted",
   "preparing",
+  "ready",
   "on_the_way",
   "delivered",
   "cancelled",
@@ -42,6 +43,11 @@ export const restaurants = pgTable("restaurants", {
   // Restaurant location (2026-12-03): exact address + Google Maps link.
   address: text("address").notNull().default(""),
   mapsUrl: text("maps_url").notNull().default(""),
+  // Vendor login (split 2026-12-03): restaurant phone + owner-set PIN.
+  // PIN sirf vendorLogin / requireVendor mein check hota hai, kabhi
+  // response mein nahi aata.
+  phone: text("phone").notNull().default(""),
+  vendorPin: text("vendor_pin").notNull().default(""),
   deliveryFee: integer("delivery_fee").notNull().default(150),
   minOrder: integer("min_order").notNull().default(0),
   isOpen: integer("is_open").notNull().default(1),

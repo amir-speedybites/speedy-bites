@@ -121,6 +121,12 @@ const MIGRATION_STATEMENTS: string[] = [
   // Customer GPS location (2026-12-03) — nullable.
   `ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_lat DOUBLE PRECISION`,
   `ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_lng DOUBLE PRECISION`,
+  // Vendor login + "ready" status (split 2026-12-03).
+  // NOTE: ALTER TYPE ... ADD VALUE cannot run inside a transaction block;
+  // migrate() executes each statement separately, so this is safe.
+  `ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS phone TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS vendor_pin TEXT NOT NULL DEFAULT ''`,
+  `ALTER TYPE order_status ADD VALUE IF NOT EXISTS 'ready'`,
 ];
 
 async function migrate(db: AppDb): Promise<void> {

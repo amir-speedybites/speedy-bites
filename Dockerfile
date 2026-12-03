@@ -10,6 +10,13 @@ RUN bun install --frozen-lockfile
 COPY server/ ./server/
 COPY client-dist/ ./client-dist/
 COPY public/ ./public/
+# Split apps (2026-12-03): ek hi service, teen frontends.
+COPY client-dist-customer/ ./client-dist-customer/
+COPY client-dist-rider/ ./client-dist-rider/
+COPY client-dist-vendor/ ./client-dist-vendor/
+COPY public-customer/ ./public-customer/
+COPY public-rider/ ./public-rider/
+COPY public-vendor/ ./public-vendor/
 
 ENV NODE_ENV=production
 EXPOSE 3000

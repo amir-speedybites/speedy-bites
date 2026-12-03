@@ -34,6 +34,24 @@ import {
 const ROOT = import.meta.dir;
 const CLIENT_DIST = join(ROOT, "..", "client-dist");
 const PUBLIC_DIR = join(ROOT, "..", "public");
+// Split apps (2026-12-03): EK hi service, teen frontends — /customer,
+// /rider, /vendor. Har app ka apna client-dist-* + public-* hai (apna
+// manifest + SW, alag installable). Root (/) pehle wali full app hi hai
+// (Owner tab / admin console), bilkul pehle jaisi.
+const APP_DIRS: Record<string, { dist: string; publicDir: string }> = {
+  customer: {
+    dist: join(ROOT, "..", "client-dist-customer"),
+    publicDir: join(ROOT, "..", "public-customer"),
+  },
+  rider: {
+    dist: join(ROOT, "..", "client-dist-rider"),
+    publicDir: join(ROOT, "..", "public-rider"),
+  },
+  vendor: {
+    dist: join(ROOT, "..", "client-dist-vendor"),
+    publicDir: join(ROOT, "..", "public-vendor"),
+  },
+};
 const PORT = Number(process.env.PORT ?? 3000);
 
 const CONTENT_TYPES: Record<string, string> = {
@@ -65,6 +83,8 @@ const OWNER_ONLY_ACTIONS = new Set([
   "listRiders",
   "listSettlements",
   "confirmSettlement",
+  // Vendor PIN sirf Owner set kar sakta hai (vendor khud nahi).
+  "setVendorPin",
 ]);
 
 type ActionDef = {
@@ -215,6 +235,35 @@ const server = Bun.serve({
       return handleActions(req);
     }
     if (req.method !== "GET" && req.method !== "HEAD") {
+      return new Response("Not found", { status: 404 });
+    }
+
+    // Split-app routes: /customer, /rider, /vendor (aur un ke andar ki
+    // paths). Har app pehle apne public-<app>/ se PWA files (manifest,
+    // sw, icons) leta hai, phir apne client-dist-<app>/ se. SPA fallback
+    // usi app ka index.html hai — root app se kabhi mix nahi hota.
+    const appMatch = /^\/(customer|rider|vendor)(?:\/(.*))?$/.exec(path);
+    if (appMatch) {
+      const app = appMatch[1] as keyof typeof APP_DIRS;
+      const rest = `/${appMatch[2] ?? ""}`;
+      const { dist, publicDir } = APP_DIRS[app];
+      const pubPath = safeJoin(publicDir, rest);
+      if (pubPath) {
+        const res = await serveFile(pubPath);
+        if (res) return res;
+      }
+      if (rest === "/") {
+        const res = await serveFile(join(dist, "index.html"));
+        if (res) return res;
+      } else {
+        const distPath = safeJoin(dist, rest);
+        if (distPath) {
+          const res = await serveFile(distPath);
+          if (res) return res;
+        }
+      }
+      const index = await serveFile(join(dist, "index.html"));
+      if (index) return index;
       return new Response("Not found", { status: 404 });
     }
 

@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# Speedy Bites split apps — end-to-end /actions + static-route test
+# (PGlite, OWNER_PIN=1234). Assumes a FRESH database (PGlite dir khaali).
+# Usage: bash tools/e2e-split-test.sh [base_url]  (default http://localhost:3100)
+set -u
+BASE="${1:-http://localhost:3100}"
+JAR=/tmp/sb-split-cookies.txt
+: > "$JAR"
+PASS=0; FAIL=0
+call() { # call <label> <action> <json-args> [expect-substring] [cookie-jar-flag]
+  local label="$1" action="$2" args="$3" expect="${4:-}" jar="${5:-}"
+  local out
+  if [ "$jar" = "jar" ]; then
+    out=$(curl -s -b "$JAR" -c "$JAR" -X POST "$BASE/actions" -H 'content-type: application/json' -d "{\"action\":\"$action\",\"args\":$args}")
+  else
+    out=$(curl -s -X POST "$BASE/actions" -H 'content-type: application/json' -d "{\"action\":\"$action\",\"args\":$args}")
+  fi
+  if [ -n "$expect" ]; then
+    if echo "$out" | grep -qF "$expect"; then PASS=$((PASS+1)); echo "PASS  $label";
+    else FAIL=$((FAIL+1)); echo "FAIL  $label (expected '$expect') -> $out"; fi
+  else
+    echo "INFO  $label -> $out" | head -c 300; echo
+  fi
+}
+call_absent() { # call_absent <label> <action> <json-args> <must-NOT-appear> [jar]
+  local label="$1" action="$2" args="$3" absent="$4" jar="${5:-}"
+  local out
+  if [ "$jar" = "jar" ]; then
+    out=$(curl -s -b "$JAR" -c "$JAR" -X POST "$BASE/actions" -H 'content-type: application/json' -d "{\"action\":\"$action\",\"args\":$args}")
+  else
+    out=$(curl -s -X POST "$BASE/actions" -H 'content-type: application/json' -d "{\"action\":\"$action\",\"args\":$args}")
+  fi
+  if echo "$out" | grep -qF "$absent"; then FAIL=$((FAIL+1)); echo "FAIL  $label (must NOT contain '$absent') -> $out";
+  else PASS=$((PASS+1)); echo "PASS  $label"; fi
+}
+get_check() { # get_check <label> <path> <expect-substring>
+  local label="$1" path="$2" expect="$3"
+  local out code
+  out=$(curl -s -w "\n%{http_code}" "$BASE$path")
+  code=$(echo "$out" | tail -1)
+  if [ "$code" = "200" ] && echo "$out" | grep -qF "$expect"; then PASS=$((PASS+1)); echo "PASS  $label";
+  else FAIL=$((FAIL+1)); echo "FAIL  $label (HTTP $code, expected '$expect') -> $(echo "$out" | head -c 200)"; fi
+}
+get_absent() { # get_absent <label> <path> <must-NOT-appear>
+  local label="$1" path="$2" absent="$3"
+  local out
+  out=$(curl -s "$BASE$path")
+  if echo "$out" | grep -qF "$absent"; then FAIL=$((FAIL+1)); echo "FAIL  $label (must NOT contain '$absent')";
+  else PASS=$((PASS+1)); echo "PASS  $label"; fi
+}
+
+echo "== static routes: 3 apps + root app =="
+get_check "GET /customer/ title" "/customer/" "Speedy Bites — Customer"
+get_check "GET /rider/ title" "/rider/" "Speedy Bites — Rider"
+get_check "GET /vendor/ title" "/vendor/" "Speedy Bites — Vendor"
+get_check "GET / root app title" "/" "Speedy Bites"
+get_absent "GET / root is NOT customer app" "/" "Speedy Bites — Customer"
+get_check "GET /customer/ bundle" "/customer/" "assets/index-"
+get_check "GET /customer/manifest" "/customer/manifest-customer.webmanifest" '"id": "/customer/"'
+get_check "GET /rider/manifest" "/rider/manifest-rider.webmanifest" '"id": "/rider/"'
+get_check "GET /vendor/manifest" "/vendor/manifest-vendor.webmanifest" '"id": "/vendor/"'
+get_check "GET /customer/sw" "/customer/sw-customer.js" "skipWaiting"
+get_check "GET /rider/sw" "/rider/sw-rider.js" "skipWaiting"
+get_check "GET /vendor/sw" "/vendor/sw-vendor.js" "skipWaiting"
+
+echo "== owner login + restaurants with vendor PIN =="
+call "verifyOwnerPin right" verifyOwnerPin '{"pin":"1234"}' '"ok":true' jar
+call "addRestaurant R1 phone+PIN" addRestaurant '{"name":"Test Biryani House","area":"DHA Lahore","cuisine":"Desi","phone":"03001112222","vendor_pin":"4321"}' '"id":1' jar
+call "addRestaurant R2 phone+PIN" addRestaurant '{"name":"Test Pizza Point","area":"DHA Lahore","cuisine":"Fast Food","phone":"03003334444","vendor_pin":"9999"}' '"id":2' jar
+call "addRestaurant bad PIN rejected" addRestaurant '{"name":"Bad PIN Shop","phone":"03005556666","vendor_pin":"12"}' '4–10 digits' jar
+code=$(curl -s -o /tmp/sb-split-body.txt -w "%{http_code}" -X POST "$BASE/actions" -H 'content-type: application/json' -d '{"action":"setVendorPin","args":{"restaurant_id":1,"pin":"5555"}}')
+echo "INFO  setVendorPin anon -> HTTP $code $(cat /tmp/sb-split-body.txt)"
+[ "$code" = "403" ] && PASS=$((PASS+1)) || FAIL=$((FAIL+1))
+call "setVendorPin R1 -> 5555 (owner)" setVendorPin '{"restaurant_id":1,"pin":"5555"}' '"ok":true' jar
+
+echo "== vendor login =="
+call "vendorLogin old PIN fails" vendorLogin '{"phone":"03001112222","pin":"4321"}' 'PIN ghalat hai'
+call "vendorLogin new PIN ok" vendorLogin '{"phone":"03001112222","pin":"5555"}' '"restaurant_id":1'
+call "vendorLogin name" vendorLogin '{"phone":"03001112222","pin":"5555"}' 'Test Biryani House'
+call "vendorLogin wrong PIN" vendorLogin '{"phone":"03001112222","pin":"0000"}' 'PIN ghalat hai'
+call "vendorLogin unknown phone" vendorLogin '{"phone":"03009998888","pin":"5555"}' 'koi restaurant nahi mila'
+
+echo "== vendor menu =="
+call "vendorMenu R1 empty" vendorMenu '{"restaurant_id":1,"pin":"5555"}' '"items":[]'
+call "vendorAddMenuItem R1 Biryani" vendorAddMenuItem '{"restaurant_id":1,"pin":"5555","name":"Chicken Biryani","description":"Masala biryani","price":400}' '"id":1'
+call "vendorAddMenuItem R2 Pizza" vendorAddMenuItem '{"restaurant_id":2,"pin":"9999","name":"Chicken Pizza","description":"Cheesy pizza","price":800}' '"id":2'
+call "vendorAddMenuItem cross-restaurant fails" vendorAddMenuItem '{"restaurant_id":2,"pin":"5555","name":"Sneaky Dish","price":100}' 'PIN ghalat hai'
+call "vendorMenu R1 has Biryani" vendorMenu '{"restaurant_id":1,"pin":"5555"}' 'Chicken Biryani'
+call_absent "vendorMenu R1 has NO Pizza" vendorMenu '{"restaurant_id":1,"pin":"5555"}' 'Chicken Pizza'
+call "vendorSetMenuItemPrice 400->450" vendorSetMenuItemPrice '{"restaurant_id":1,"pin":"5555","item_id":1,"price":450}' '"ok":true'
+call "vendorMenu price 450" vendorMenu '{"restaurant_id":1,"pin":"5555"}' '"price":450'
+call "vendorSetMenuItemPrice cross fails" vendorSetMenuItemPrice '{"restaurant_id":1,"pin":"5555","item_id":2,"price":100}' 'aap ke restaurant ki nahi hai'
+call "vendorSetMenuItemAvailable false" vendorSetMenuItemAvailable '{"restaurant_id":1,"pin":"5555","item_id":1,"available":false}' '"ok":true'
+call "vendorMenu available false" vendorMenu '{"restaurant_id":1,"pin":"5555"}' '"available":false'
+call "vendorSetMenuItemAvailable true" vendorSetMenuItemAvailable '{"restaurant_id":1,"pin":"5555","item_id":1,"available":true}' '"ok":true'
+
+echo "== customer order flow (both restaurants) =="
+call "placeOrder R1 2x Biryani total 1050" placeOrder '{"customer_name":"Ahmed Test","customer_phone":"03001234567","address":"DHA Phase 5, House 12","area":"DHA Lahore","restaurant_id":1,"items":[{"menu_item_id":1,"qty":2}]}' '"total":1050'
+call "placeOrder R2 1x Pizza total 950" placeOrder '{"customer_name":"Sara Test","customer_phone":"03007654321","address":"DHA Phase 5, House 9","area":"DHA Lahore","restaurant_id":2,"items":[{"menu_item_id":2,"qty":1}]}' '"total":950'
+call "trackOrders Ahmed" trackOrders '{"phone":"03001234567"}' 'Ahmed Test'
+call "getCatalog shows vendor phone (business number)" getCatalog '{}' '03001112222'
+call_absent "getCatalog hides vendor PIN" getCatalog '{}' '5555'
+
+echo "== vendor orders isolation + ready status =="
+call "vendorOrders R1 has Ahmed" vendorOrders '{"restaurant_id":1,"pin":"5555"}' 'Ahmed Test'
+call_absent "vendorOrders R1 hides Sara (R2)" vendorOrders '{"restaurant_id":1,"pin":"5555"}' 'Sara Test'
+call "vendorOrders R2 has Sara" vendorOrders '{"restaurant_id":2,"pin":"9999"}' 'Sara Test'
+call_absent "vendorOrders R2 hides Ahmed (R1)" vendorOrders '{"restaurant_id":2,"pin":"9999"}' 'Ahmed Test'
+call "vendorSetOrderStatus accepted" vendorSetOrderStatus '{"restaurant_id":1,"pin":"5555","order_id":1,"status":"accepted"}' '"ok":true'
+call "vendorSetOrderStatus preparing" vendorSetOrderStatus '{"restaurant_id":1,"pin":"5555","order_id":1,"status":"preparing"}' '"ok":true'
+call "vendorSetOrderStatus ready" vendorSetOrderStatus '{"restaurant_id":1,"pin":"5555","order_id":1,"status":"ready"}' '"ok":true'
+call "trackOrders shows ready" trackOrders '{"phone":"03001234567"}' '"status":"ready"'
+call "vendorSetOrderStatus cross fails" vendorSetOrderStatus '{"restaurant_id":1,"pin":"5555","order_id":2,"status":"accepted"}' 'aap ke restaurant ka nahi hai'
+call "vendorSales R1" vendorSales '{"restaurant_id":1,"pin":"5555"}' '"today_orders":1'
+call "vendorSales R1 revenue 0 before delivery" vendorSales '{"restaurant_id":1,"pin":"5555"}' '"total_revenue":0'
+call "vendorSales R1 active 1" vendorSales '{"restaurant_id":1,"pin":"5555"}' '"active_orders":1'
+call "vendorSales R2 revenue 0 before delivery" vendorSales '{"restaurant_id":2,"pin":"9999"}' '"total_revenue":0'
+call "vendorDeleteMenuItem R1 Biryani" vendorDeleteMenuItem '{"restaurant_id":1,"pin":"5555","item_id":1}' '"ok":true'
+call_absent "vendorMenu R1 Biryani gone" vendorMenu '{"restaurant_id":1,"pin":"5555"}' 'Chicken Biryani'
+
+echo "== rider flow =="
+call "registerRider Bilal" registerRider '{"name":"Bilal Rider","phone":"03009876543","vehicle":"Bike","area":"DHA Lahore"}' '"id":1'
+call "setRiderStatus approve" setRiderStatus '{"rider_id":1,"status":"approved"}' '"ok":true' jar
+call "riderOrders empty before assign" riderOrders '{"phone":"03009876543"}' '"orders":[]'
+call "assignRider order 1" assignRider '{"order_id":1,"rider_id":1}' '"ok":true' jar
+call "riderOrders has ready order" riderOrders '{"phone":"03009876543"}' '"status":"ready"'
+call "setOrderStatus order 1 delivered (owner)" setOrderStatus '{"order_id":1,"status":"delivered"}' '"ok":true' jar
+call "riderDashboard pending 1050" riderDashboard '{"phone":"03009876543"}' '"pending_cash":1050'
+call "riderDashboard earnings 100" riderDashboard '{"phone":"03009876543"}' '"earnings":100'
+call "riderDashboard not blocked" riderDashboard '{"phone":"03009876543"}' '"blocked":false'
+call "submitSettlement jazzcash 1050" submitSettlement '{"rider_id":1,"method":"jazzcash","txn_id":"TXN123","amount":1050}' '"id":1'
+call "confirmSettlement" confirmSettlement '{"settlement_id":1}' '"ok":true' jar
+call "riderDashboard pending 0 after settlement" riderDashboard '{"phone":"03009876543"}' '"pending_cash":0'
+call "vendorSales R1 delivered 1" vendorSales '{"restaurant_id":1,"pin":"5555"}' '"today_delivered":1'
+call "vendorSales R1 revenue 1050 after delivery" vendorSales '{"restaurant_id":1,"pin":"5555"}' '"total_revenue":1050'
+call "vendorSales R1 today revenue 1050" vendorSales '{"restaurant_id":1,"pin":"5555"}' '"today_revenue":1050'
+
+echo "== summary: PASS=$PASS FAIL=$FAIL =="
+[ "$FAIL" = "0" ]
