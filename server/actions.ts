@@ -58,6 +58,9 @@ const restaurantShape = z.object({
   name: z.string(),
   area: z.string(),
   cuisine: z.string(),
+  // Restaurant location (2026-12-03): exact address + Google Maps link.
+  address: z.string(),
+  maps_url: z.string(),
   delivery_fee: z.number(),
   min_order: z.number(),
   is_open: z.boolean(),
@@ -110,8 +113,16 @@ const orderShape = z.object({
   customer_phone: z.string(),
   address: z.string(),
   area: z.string(),
+  // Customer GPS location (2026-12-03): nullable — bina GPS wale orders
+  // mein null aata hai, rider phir typed address se Maps kholta hai.
+  customer_lat: z.number().nullable(),
+  customer_lng: z.number().nullable(),
   restaurant_id: z.number(),
   restaurant_name: z.string(),
+  // Restaurant location (2026-12-03) — riderOrders bharta hai; baaki
+  // actions mein khaali rehta hai (purane orders / bina-address restaurants).
+  restaurant_address: z.string().default(""),
+  restaurant_maps_url: z.string().default(""),
   items: z.array(orderItemShape),
   subtotal: z.number(),
   delivery_fee: z.number(),
@@ -236,8 +247,12 @@ function toOrder(row: OrderRow): z.infer<typeof orderShape> {
     customer_phone: row.customerPhone,
     address: row.address,
     area: row.area,
+    customer_lat: row.customerLat,
+    customer_lng: row.customerLng,
     restaurant_id: row.restaurantId,
     restaurant_name: row.restaurantName,
+    restaurant_address: "",
+    restaurant_maps_url: "",
     items,
     subtotal: row.subtotal,
     delivery_fee: row.deliveryFee,
@@ -287,6 +302,8 @@ export const Actions = {
           name: r.name,
           area: r.area,
           cuisine: r.cuisine,
+          address: r.address,
+          maps_url: r.mapsUrl,
           delivery_fee: r.deliveryFee,
           min_order: r.minOrder,
           is_open: r.isOpen === 1,
@@ -313,6 +330,10 @@ export const Actions = {
       customer_phone: z.string().trim().min(7).max(20),
       address: z.string().trim().min(5).max(300),
       area: z.string().trim().max(80).default(""),
+      // Customer GPS location (2026-12-03): optional — GPS deny ho ya na
+      // mile to order text address se hi ho jata hai, rukta nahi.
+      customer_lat: z.number().min(-90).max(90).optional(),
+      customer_lng: z.number().min(-180).max(180).optional(),
       restaurant_id: z.number().int().positive(),
       items: z
         .array(
@@ -374,6 +395,8 @@ export const Actions = {
           customerPhone: args.customer_phone,
           address: args.address,
           area: args.area,
+          customerLat: args.customer_lat ?? null,
+          customerLng: args.customer_lng ?? null,
           restaurantId: rest.id,
           restaurantName: rest.name,
           itemsJson: JSON.stringify(lines),
@@ -635,6 +658,47 @@ export const Actions = {
     },
   }),
 
+  // Restaurant location (user order 2026-12-03): rider ko us ke assigned
+  // orders restaurant ka exact address + Google Maps link ke saath milte
+  // hain, taake wo restaurant tak rasta dekh sake.
+  riderOrders: defineAction({
+    description:
+      "Rider ko us ke assigned orders dikhata hai — har order par restaurant ka naam, exact address aur Google Maps link ke saath.",
+    request: z.object({ phone: z.string().trim().min(7).max(20) }),
+    response: z.object({ orders: z.array(orderShape) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.riders)
+        .where(eq(schema.riders.phone, args.phone))
+        .limit(1);
+      const rider = rows[0];
+      if (!rider)
+        throw new Error(
+          "Is number par koi rider registration nahi mili. Pehle Rider banein tab se register karein.",
+        );
+      const ords = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.riderId, rider.id))
+        .orderBy(desc(schema.orders.id))
+        .limit(20);
+      const rests = await db.select().from(schema.restaurants);
+      const byId = new Map(rests.map((r) => [r.id, r]));
+      return {
+        orders: ords.map((o) => {
+          const rest = byId.get(o.restaurantId);
+          return {
+            ...toOrder(o),
+            restaurant_address: rest?.address ?? "",
+            restaurant_maps_url: rest?.mapsUrl ?? "",
+          };
+        }),
+      };
+    },
+  }),
+
   submitSettlement: defineAction({
     description:
       "Rider online payment bhej kar us ki transaction ID darj karta hai — JazzCash / Easypaisa / SadaPay. Owner confirm kare ga.",
@@ -737,18 +801,32 @@ export const Actions = {
       name: z.string().trim().min(1).max(100),
       area: z.string().trim().max(80).default(""),
       cuisine: z.string().trim().max(80).default(""),
+      // Restaurant location (2026-12-03): dono optional — purane flow
+      // (bina address) bhi chalta rahe.
+      address: z.string().trim().max(300).default(""),
+      maps_url: z.string().trim().max(500).default(""),
       delivery_fee: z.number().int().min(0).max(10000).default(150),
       min_order: z.number().int().min(0).max(100000).default(0),
     }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
+      if (
+        args.maps_url &&
+        !/^https?:\/\//i.test(args.maps_url)
+      ) {
+        throw new Error(
+          "Google Maps link sahi nahi hai — link http:// ya https:// se shuru hona chahiye.",
+        );
+      }
       const inserted = await db
         .insert(schema.restaurants)
         .values({
           name: args.name,
           area: args.area,
           cuisine: args.cuisine,
+          address: args.address,
+          mapsUrl: args.maps_url,
           deliveryFee: args.delivery_fee,
           minOrder: args.min_order,
           isOpen: 1,

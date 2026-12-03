@@ -86,6 +86,30 @@ call "riderDashboard earnings 400" riderDashboard '{"phone":"03009876543"}' '"ea
 call "listSettlements confirmed" listSettlements '{"status":"confirmed"}' 'TXN12345' jar
 call "confirmSettlement twice fails" confirmSettlement '{"settlement_id":1}' 'pehle hi confirm' jar
 call "listSettlements anon 403" listSettlements '{}' 'Owner PIN zaroori hai'
+echo "== restaurant location + Maps (2026-12-03) =="
+call "addRestaurant with address+maps" addRestaurant '{"name":"Lahore Chargha House","area":"DHA Phase 5","cuisine":"BBQ","address":"12-C, Main Boulevard, DHA Phase 5","maps_url":"https://maps.app.goo.gl/test123","delivery_fee":150,"min_order":0}' '"id":2' jar
+call "addRestaurant bad maps_url" addRestaurant '{"name":"Bad Maps","area":"DHA","cuisine":"Desi","address":"X","maps_url":"not-a-url"}' 'Google Maps link sahi nahi' jar
+call "addRestaurant legacy no address" addRestaurant '{"name":"Old Dhaba","area":"DHA Phase 4","cuisine":"Desi"}' '"id":3' jar
+call "getCatalog has address" getCatalog '{}' '"address":"12-C, Main Boulevard, DHA Phase 5"' jar
+call "getCatalog has maps_url" getCatalog '{}' '"maps_url":"https://maps.app.goo.gl/test123"' jar
+call "getCatalog legacy empty address" getCatalog '{}' '"address":""' jar
+call "addMenuItem Chargha" addMenuItem '{"restaurant_id":2,"name":"Chargha","description":"Whole chicken","price":900}' '"id":4' jar
+call "placeOrder GPS" placeOrder '{"customer_name":"Ahmed Test","customer_phone":"03001234567","address":"House 12, Street 3, Phase 5","area":"DHA Lahore","customer_lat":31.5204,"customer_lng":74.3587,"restaurant_id":2,"items":[{"menu_item_id":4,"qty":1}]}' '"order_id":7' jar
+call "assignRider order7" assignRider '{"order_id":7,"rider_id":1}' '"ok":true' jar
+call "riderOrders has customer phone" riderOrders '{"phone":"03009876543"}' '"customer_phone":"03001234567"'
+call "riderOrders has GPS lat" riderOrders '{"phone":"03009876543"}' '"customer_lat":31.5204'
+call "riderOrders has GPS lng" riderOrders '{"phone":"03009876543"}' '"customer_lng":74.3587'
+call "riderOrders has restaurant address" riderOrders '{"phone":"03009876543"}' '"restaurant_address":"12-C, Main Boulevard, DHA Phase 5"'
+call "riderOrders has restaurant maps_url" riderOrders '{"phone":"03009876543"}' '"restaurant_maps_url":"https://maps.app.goo.gl/test123"'
+call "placeOrder no GPS" placeOrder '{"customer_name":"Ahmed Test","customer_phone":"03001234567","address":"House 12, Street 3, Phase 5","area":"DHA Lahore","restaurant_id":2,"items":[{"menu_item_id":4,"qty":1}]}' '"order_id":8' jar
+call "assignRider order8" assignRider '{"order_id":8,"rider_id":1}' '"ok":true' jar
+call "riderOrders no-GPS lat null" riderOrders '{"phone":"03009876543"}' '"customer_lat":null'
+call "riderOrders unknown rider" riderOrders '{"phone":"03000000000"}' 'koi rider registration nahi'
+echo "== client bundle carries new UI strings =="
+for s in "Maps par rasta dekho" "Customer tak rasta" "Meri location use karo" "google.com/maps/dir" "google.com/maps/search" "tel:" "Mere orders"; do
+  if grep -qF "$s" ~/workspace/goals/speedy-bites-hosting/deploy/client-dist/assets/*.js; then PASS=$((PASS+1)); echo "PASS  bundle contains '$s'";
+  else FAIL=$((FAIL+1)); echo "FAIL  bundle missing '$s'"; fi
+done
 echo "== validation / errors =="
 call "bad phone validation" placeOrder '{"customer_name":"X","customer_phone":"12","address":"DHA Phase 5","restaurant_id":1,"items":[{"menu_item_id":1,"qty":1}]}' 'invalid args'
 call "unknown action" nope '{}' 'Unknown action'

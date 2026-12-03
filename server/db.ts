@@ -115,6 +115,12 @@ const MIGRATION_STATEMENTS: string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS settlements_rider_id_idx ON settlements (rider_id)`,
   `CREATE INDEX IF NOT EXISTS settlements_status_idx ON settlements (status)`,
+  // Restaurant location (2026-12-03) — exact address + Google Maps link.
+  `ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS address TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS maps_url TEXT NOT NULL DEFAULT ''`,
+  // Customer GPS location (2026-12-03) — nullable.
+  `ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_lat DOUBLE PRECISION`,
+  `ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_lng DOUBLE PRECISION`,
 ];
 
 async function migrate(db: AppDb): Promise<void> {

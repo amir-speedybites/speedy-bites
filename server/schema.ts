@@ -8,7 +8,7 @@
 //   kyunke actions.ts mein `isOpen !== 1` jaisi comparisons hain.
 // Is liye actions.ts bina kisi tabdeeli ke is schema par chalta hai.
 
-import { integer, pgEnum, pgTable, serial, text, timestamp } from "drizzle-orm/pg-core";
+import { doublePrecision, integer, pgEnum, pgTable, serial, text, timestamp } from "drizzle-orm/pg-core";
 
 // Postgres enums — wahi values jo SQLite schema mein text enum thin. Is se
 // drizzle row.status ko union type samajhta hai (actions.ts ka toOrder
@@ -39,6 +39,9 @@ export const restaurants = pgTable("restaurants", {
   name: text("name").notNull(),
   area: text("area").notNull().default(""),
   cuisine: text("cuisine").notNull().default(""),
+  // Restaurant location (2026-12-03): exact address + Google Maps link.
+  address: text("address").notNull().default(""),
+  mapsUrl: text("maps_url").notNull().default(""),
   deliveryFee: integer("delivery_fee").notNull().default(150),
   minOrder: integer("min_order").notNull().default(0),
   isOpen: integer("is_open").notNull().default(1),
@@ -76,6 +79,9 @@ export const orders = pgTable("orders", {
   customerName: text("customer_name").notNull(),
   customerPhone: text("customer_phone").notNull(),
   address: text("address").notNull(),
+  // Customer GPS location (2026-12-03): nullable, purane orders ke liye khaali.
+  customerLat: doublePrecision("customer_lat"),
+  customerLng: doublePrecision("customer_lng"),
   area: text("area").notNull().default(""),
   restaurantId: integer("restaurant_id").notNull(),
   restaurantName: text("restaurant_name").notNull(),
