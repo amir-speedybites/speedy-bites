@@ -234,8 +234,28 @@ const server = Bun.serve({
     if (path === "/actions") {
       return handleActions(req);
     }
+    // Split-app actions: /customer/actions, /rider/actions, /vendor/actions
+    // — SDK client "./actions" ko document base ke hisaab se resolve karta
+    // hai, aur split app ka base /customer/ (trailing slash) hai, is liye
+    // us ki calls yahan aati hain, root /actions par nahi. Baghair is ke
+    // teenon split apps ka data load hi nahi hota (404).
+    if (/^\/(customer|rider|vendor)\/actions$/.test(path)) {
+      return handleActions(req);
+    }
     if (req.method !== "GET" && req.method !== "HEAD") {
       return new Response("Not found", { status: 404 });
+    }
+    // Bare split-app root (/customer) ko trailing slash par redirect karo:
+    // index.html mein assets RELATIVE hain ("./assets/..."), aur browser
+    // unhein document URL ke hisaab se resolve karta hai. /customer (baghair
+    // slash) par "./assets/x.js" -> /assets/x.js ban jata hai (root bundle
+    // nahi milta, SPA fallback HTML de deta hai, JS parse fail -> BILKUL
+    // KHAALI safha). /customer/ par wahi "./assets/x.js" -> sahi
+    // /customer/assets/x.js banta hai. Is liye canonical URL hamesha
+    // trailing slash wali hai (manifest start_url/scope bhi yahi kehte hain).
+    const bareApp = /^\/(customer|rider|vendor)$/.exec(path);
+    if (bareApp) {
+      return Response.redirect(`${url.origin}${path}/${url.search}`, 301);
     }
 
     // Split-app routes: /customer, /rider, /vendor (aur un ke andar ki
@@ -262,6 +282,15 @@ const server = Bun.serve({
           if (res) return res;
         }
       }
+      // SPA fallback SIRF extension-less routes ke liye: agar mangi gayi
+      // file ka naam extension rakhta hai (.js/.css/.png...) aur file nahi
+      // mili to 404 do — index.html NA do. Warna ghalat URL par bhi HTML
+      // mil jata hai aur browser use JS/CSS samajh kar chup-chaap fail ho
+      // jata hai (yehi blank-page bug tha: /assets/x.js par root index.html
+      // aa raha tha).
+      if (/\.[a-z0-9]+$/i.test(rest)) {
+        return new Response("Not found", { status: 404 });
+      }
       const index = await serveFile(join(dist, "index.html"));
       if (index) return index;
       return new Response("Not found", { status: 404 });
@@ -283,7 +312,11 @@ const server = Bun.serve({
         if (res) return res;
       }
     }
-    // SPA fallback: koi bhi aur GET route app khole.
+    // SPA fallback SIRF extension-less routes ke liye (neeche wali wajah
+    // split-app block mein likhi hai): extension wali missing file par 404.
+    if (/\.[a-z0-9]+$/i.test(path)) {
+      return new Response("Not found", { status: 404 });
+    }
     const index = await serveFile(join(CLIENT_DIST, "index.html"));
     if (index) return index;
     return new Response("Not found", { status: 404 });

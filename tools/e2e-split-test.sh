@@ -63,6 +63,42 @@ get_check "GET /customer/sw" "/customer/sw-customer.js" "skipWaiting"
 get_check "GET /rider/sw" "/rider/sw-rider.js" "skipWaiting"
 get_check "GET /vendor/sw" "/vendor/sw-vendor.js" "skipWaiting"
 
+echo "== browser-resolution regression (blank-page bug 2026-12-03) =="
+# Asal wajah: /customer (baghair trailing slash) par browser index.html ke
+# RELATIVE "./assets/x.js" ko /assets/x.js resolve karta hai — root bundle
+# nahi milta, SPA fallback HTML de deta hai, JS parse fail -> BILKUL KHAALI
+# safha. Is liye: (1) bare /<app> -> 301 /<app>/, (2) /<app>/actions kaam
+# kare, (3) ghalat /assets/<app-bundle> par 404 aaye (HTML masking nahi).
+for app in customer rider vendor; do
+  code=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/$app")
+  loc=$(curl -s -o /dev/null -w "%{redirect_url}" "$BASE/$app")
+  if [ "$code" = "301" ] && [ "$loc" = "$BASE/$app/" ]; then PASS=$((PASS+1)); echo "PASS  GET /$app -> 301 /$app/";
+  else FAIL=$((FAIL+1)); echo "FAIL  GET /$app (HTTP $code, loc '$loc', expected 301 to $BASE/$app/)"; fi
+  # Browser jaisi resolution: /<app>/ HTML se ./assets/<js|css> nikalo,
+  # /<app>/ ke against resolve kar ke fetch karo — 200 + sahi content-type.
+  html=$(curl -s "$BASE/$app/")
+  jsfile=$(echo "$html" | grep -o '\./assets/[^"]*\.js' | head -1 | sed 's|^\./||')
+  cssfile=$(echo "$html" | grep -o '\./assets/[^"]*\.css' | head -1 | sed 's|^\./||')
+  for f in "$jsfile" "$cssfile"; do
+    [ -z "$f" ] && { FAIL=$((FAIL+1)); echo "FAIL  /$app/ HTML mein $f nahi mila"; continue; }
+    ctype=$(curl -s -o /dev/null -w "%{http_code} %{content_type}" "$BASE/$app/$f")
+    case "$f" in
+      *.js) want="text/javascript" ;;
+      *.css) want="text/css" ;;
+    esac
+    if echo "$ctype" | grep -q "^200 $want"; then PASS=$((PASS+1)); echo "PASS  browser-resolved /$app/$f ($ctype)";
+    else FAIL=$((FAIL+1)); echo "FAIL  browser-resolved /$app/$f -> $ctype (expected 200 $want)"; fi
+  done
+  # Ghalat root /assets/<app-bundle> par 404 (HTML masking band).
+  code=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/assets/$(basename "$jsfile")")
+  if [ "$code" = "404" ]; then PASS=$((PASS+1)); echo "PASS  GET /assets/$(basename "$jsfile") -> 404";
+  else FAIL=$((FAIL+1)); echo "FAIL  GET /assets/$(basename "$jsfile") -> HTTP $code (expected 404)"; fi
+  # Split-app actions endpoint (SDK "./actions" -> /<app>/actions).
+  out=$(curl -s -X POST "$BASE/$app/actions" -H 'content-type: application/json' -d '{"action":"getCatalog","args":{}}')
+  if echo "$out" | grep -qF '"restaurants":[]'; then PASS=$((PASS+1)); echo "PASS  POST /$app/actions getCatalog";
+  else FAIL=$((FAIL+1)); echo "FAIL  POST /$app/actions getCatalog -> $out"; fi
+done
+
 echo "== owner login + restaurants with vendor PIN =="
 call "verifyOwnerPin right" verifyOwnerPin '{"pin":"1234"}' '"ok":true' jar
 call "addRestaurant R1 phone+PIN" addRestaurant '{"name":"Test Biryani House","area":"DHA Lahore","cuisine":"Desi","phone":"03001112222","vendor_pin":"4321"}' '"id":1' jar
