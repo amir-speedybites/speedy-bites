@@ -51,6 +51,17 @@ export const restaurants = pgTable("restaurants", {
   deliveryFee: integer("delivery_fee").notNull().default(150),
   minOrder: integer("min_order").notNull().default(0),
   isOpen: integer("is_open").notNull().default(1),
+  // Foodpanda-style CORE (2026-12-03): rating + review count (reviews se
+  // compute hota hai), delivery time window, auto-applied deal (% off) +
+  // voucher code, aur optional GPS coords (Distance sort ke liye).
+  rating: doublePrecision("rating").notNull().default(0),
+  reviewCount: integer("review_count").notNull().default(0),
+  deliveryTimeMin: integer("delivery_time_min").notNull().default(25),
+  deliveryTimeMax: integer("delivery_time_max").notNull().default(40),
+  discountPercent: integer("discount_percent").notNull().default(0),
+  voucherCode: text("voucher_code").notNull().default(""),
+  lat: doublePrecision("lat"),
+  lng: doublePrecision("lng"),
   createdAt: timestamp("created_at")
     .notNull()
     .$defaultFn(() => new Date()),
@@ -63,6 +74,25 @@ export const menuItems = pgTable("menu_items", {
   description: text("description").notNull().default(""),
   price: integer("price").notNull(),
   available: integer("available").notNull().default(1),
+  // Foodpanda-style CORE (2026-12-03): menu category (tabs + counts) aur
+  // item customisation options — JSON: [{group, required, choices:
+  // [{name, price}]}].
+  category: text("category").notNull().default(""),
+  optionsJson: text("options_json").notNull().default("[]"),
+  createdAt: timestamp("created_at")
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Foodpanda-style CORE (2026-12-03): customer reviews — "Customers kya
+// kehte hain" section. Rating + review_count restaurants table par
+// addReview se update hote hain (average, 1 decimal).
+export const reviews = pgTable("reviews", {
+  id: serial("id").primaryKey(),
+  restaurantId: integer("restaurant_id").notNull(),
+  reviewerName: text("reviewer_name").notNull(),
+  rating: integer("rating").notNull(),
+  comment: text("comment").notNull().default(""),
   createdAt: timestamp("created_at")
     .notNull()
     .$defaultFn(() => new Date()),
@@ -95,6 +125,14 @@ export const orders = pgTable("orders", {
   subtotal: integer("subtotal").notNull(),
   deliveryFee: integer("delivery_fee").notNull(),
   total: integer("total").notNull(),
+  // Foodpanda-style CORE (2026-12-03): fee breakdown — subtotal DISCOUNTED
+  // items ka sum hai; discount_amount = original - discounted.
+  // total = subtotal + platform_fee + vat + delivery_fee.
+  platformFee: integer("platform_fee").notNull().default(0),
+  vat: integer("vat").notNull().default(0),
+  discountAmount: integer("discount_amount").notNull().default(0),
+  // Cutlery toggle (cart): 1 = cutlery chahiye (default), 0 = nahi chahiye.
+  cutlery: integer("cutlery").notNull().default(1),
   note: text("note").notNull().default(""),
   status: orderStatusEnum("status").notNull().default("new"),
   riderId: integer("rider_id"),

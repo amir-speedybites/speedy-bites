@@ -51,6 +51,83 @@ export const PAYMENT_METHOD_LABELS: Record<string, string> = {
   sadapay: "SadaPay",
 };
 
+// Foodpanda-style CORE (2026-12-03) — fee breakdown.
+// Platform Fee: har order par flat Rs 20. VAT: 5% (discounted subtotal +
+// platform fee) par, nearest rupee. Delivery Fee: Rs 150 fixed (kabhi nahi
+// badla). Total = subtotal + platform_fee + vat + delivery_fee.
+// Client (customer App.tsx) mein yehi formula mirror hai — badlo to dono
+// jagah badlo, aur e2e totals dobara compute karo.
+export const PLATFORM_FEE = 20;
+export const VAT_RATE = 0.05;
+
+// Deal (% off) ke baad aik item ki qeemat — per-item round, taake dikhai
+// gayi qeemat aur cart ka hisaab bilkul milen.
+export function discountedPrice(price: number, discountPercent: number): number {
+  if (!discountPercent) return price;
+  return Math.max(0, Math.round((price * (100 - discountPercent)) / 100));
+}
+
+export function computeOrderFees(discountedSubtotal: number, deliveryFee: number): {
+  platformFee: number;
+  vat: number;
+  total: number;
+} {
+  const platformFee = PLATFORM_FEE;
+  const vat = Math.round((discountedSubtotal + platformFee) * VAT_RATE);
+  return { platformFee, vat, total: discountedSubtotal + platformFee + vat + deliveryFee };
+}
+
+// Item customisation options — menu_items.options_json mein JSON string.
+// [{group: "Spicy", required: true, choices: [{name: "Mild", price: 0}]}]
+export const itemOptionGroupShape = z.object({
+  group: z.string().trim().min(1).max(60),
+  required: z.boolean().default(false),
+  choices: z
+    .array(
+      z.object({
+        name: z.string().trim().min(1).max(60),
+        price: z.number().int().min(0).max(100000).default(0),
+      }),
+    )
+    .min(1)
+    .max(20),
+});
+
+export type ItemOptionGroup = z.infer<typeof itemOptionGroupShape>;
+
+export function parseItemOptions(json: string): ItemOptionGroup[] {
+  try {
+    const v: unknown = JSON.parse(json || "[]");
+    if (!Array.isArray(v)) return [];
+    return v
+      .filter(
+        (g): g is ItemOptionGroup =>
+          typeof g === "object" &&
+          g !== null &&
+          typeof (g as { group?: unknown }).group === "string" &&
+          Array.isArray((g as { choices?: unknown }).choices),
+      )
+      .map((g) => ({
+        group: g.group,
+        required: g.required === true,
+        choices: g.choices
+          .filter(
+            (c): c is { name: string; price: number } =>
+              typeof c === "object" &&
+              c !== null &&
+              typeof (c as { name?: unknown }).name === "string",
+          )
+          .map((c) => ({
+            name: c.name,
+            price: typeof c.price === "number" ? c.price : 0,
+          })),
+      }))
+      .filter((g) => g.choices.length > 0);
+  } catch {
+    return [];
+  }
+}
+
 const okResponse = z.object({ ok: z.literal(true) });
 
 const restaurantShape = z.object({
@@ -58,17 +135,28 @@ const restaurantShape = z.object({
   name: z.string(),
   area: z.string(),
   cuisine: z.string(),
-  // Restaurant location (2026-12-03): exact address + Google Maps link.
-  address: z.string(),
-  maps_url: z.string(),
   // Vendor login (split 2026-12-03): restaurant ka business phone — ye
   // login identifier hai (username jaisa), secret nahi; Owner card par
   // dikhata hai aur customer restaurant ko call kar sakta hai. PIN
   // kabhi kisi response mein nahi aata.
   phone: z.string(),
+  // Restaurant location (2026-12-03): exact address + Google Maps link.
+  address: z.string(),
+  maps_url: z.string(),
   delivery_fee: z.number(),
   min_order: z.number(),
   is_open: z.boolean(),
+  // Foodpanda-style CORE (2026-12-03): rating (0 = abhi koi rating nahi),
+  // review count, delivery time window, auto-applied deal + voucher code,
+  // aur optional GPS coords (Distance sort ke liye).
+  rating: z.number(),
+  review_count: z.number(),
+  delivery_time_min: z.number(),
+  delivery_time_max: z.number(),
+  discount_percent: z.number(),
+  voucher_code: z.string(),
+  lat: z.number().nullable(),
+  lng: z.number().nullable(),
 });
 
 const menuItemShape = z.object({
@@ -78,6 +166,20 @@ const menuItemShape = z.object({
   description: z.string(),
   price: z.number(),
   available: z.boolean(),
+  // Foodpanda-style CORE (2026-12-03): menu category (tabs + counts) aur
+  // customisation option groups (khali = quick-add item).
+  category: z.string(),
+  options: z.array(itemOptionGroupShape),
+});
+
+// Customer review — "Customers kya kehte hain" section.
+const reviewShape = z.object({
+  id: z.number(),
+  restaurant_id: z.number(),
+  reviewer_name: z.string(),
+  rating: z.number(),
+  comment: z.string(),
+  created_at: z.string(),
 });
 
 const riderShape = z.object({
@@ -110,6 +212,16 @@ const orderItemShape = z.object({
   name: z.string(),
   price: z.number(),
   qty: z.number(),
+  // Foodpanda-style CORE (2026-12-03): customised line ka snapshot — deal
+  // se pehle ki original unit price, chune hue options, special
+  // instructions, aur "item na mile to kya karein" pasand. Purane orders
+  // mein ye fields nahi hoti (optional, default se bhar jate hain).
+  original_price: z.number().optional(),
+  options: z
+    .array(z.object({ group: z.string(), choice: z.string(), price: z.number() }))
+    .optional(),
+  instructions: z.string().optional(),
+  if_unavailable: z.string().optional(),
 });
 
 const orderShape = z.object({
@@ -132,6 +244,12 @@ const orderShape = z.object({
   subtotal: z.number(),
   delivery_fee: z.number(),
   total: z.number(),
+  // Foodpanda-style CORE (2026-12-03): fee breakdown — subtotal DISCOUNTED
+  // sum hai; discount_amount = original - discounted. Cutlery: 1 = chahiye.
+  platform_fee: z.number(),
+  vat: z.number(),
+  discount_amount: z.number(),
+  cutlery: z.boolean(),
   note: z.string(),
   status: z.enum([
     "new",
@@ -267,6 +385,21 @@ async function requireVendorItem(
     throw new Error("Ye dish aap ke restaurant ki nahi hai.");
 }
 
+function toMenuItem(
+  i: typeof schema.menuItems.$inferSelect,
+): z.infer<typeof menuItemShape> {
+  return {
+    id: i.id,
+    restaurant_id: i.restaurantId,
+    name: i.name,
+    description: i.description,
+    price: i.price,
+    available: i.available === 1,
+    category: i.category,
+    options: parseItemOptions(i.optionsJson),
+  };
+}
+
 function toOrder(row: OrderRow): z.infer<typeof orderShape> {
   let items: z.infer<typeof orderItemShape>[] = [];
   try {
@@ -274,14 +407,32 @@ function toOrder(row: OrderRow): z.infer<typeof orderShape> {
     if (Array.isArray(parsed)) {
       items = parsed
         .filter(
-          (i): i is { name: string; price: number; qty: number } =>
+          (i): i is {
+            name: string;
+            price: number;
+            qty: number;
+            original_price?: number;
+            options?: { group: string; choice: string; price: number }[];
+            instructions?: string;
+            if_unavailable?: string;
+          } =>
             typeof i === "object" &&
             i !== null &&
             typeof (i as { name?: unknown }).name === "string" &&
             typeof (i as { price?: unknown }).price === "number" &&
             typeof (i as { qty?: unknown }).qty === "number",
         )
-        .map((i) => ({ name: i.name, price: i.price, qty: i.qty }));
+        .map((i) => ({
+          name: i.name,
+          price: i.price,
+          qty: i.qty,
+          original_price:
+            typeof i.original_price === "number" ? i.original_price : i.price,
+          options: Array.isArray(i.options) ? i.options : [],
+          instructions: typeof i.instructions === "string" ? i.instructions : "",
+          if_unavailable:
+            typeof i.if_unavailable === "string" ? i.if_unavailable : "remove",
+        }));
     }
   } catch {
     items = [];
@@ -302,6 +453,10 @@ function toOrder(row: OrderRow): z.infer<typeof orderShape> {
     subtotal: row.subtotal,
     delivery_fee: row.deliveryFee,
     total: row.total,
+    platform_fee: row.platformFee,
+    vat: row.vat,
+    discount_amount: row.discountAmount,
+    cutlery: row.cutlery === 1,
     note: row.note,
     status: row.status,
     rider_id: row.riderId,
@@ -348,30 +503,137 @@ export const Actions = {
           name: r.name,
           area: r.area,
           cuisine: r.cuisine,
+          phone: r.phone,
           address: r.address,
           maps_url: r.mapsUrl,
-          phone: r.phone,
           delivery_fee: r.deliveryFee,
           min_order: r.minOrder,
           is_open: r.isOpen === 1,
+          rating: r.rating,
+          review_count: r.reviewCount,
+          delivery_time_min: r.deliveryTimeMin,
+          delivery_time_max: r.deliveryTimeMax,
+          discount_percent: r.discountPercent,
+          voucher_code: r.voucherCode,
+          lat: r.lat,
+          lng: r.lng,
           items: items
             .filter((i) => i.restaurantId === r.id)
-            .map((i) => ({
-              id: i.id,
-              restaurant_id: i.restaurantId,
-              name: i.name,
-              description: i.description,
-              price: i.price,
-              available: i.available === 1,
-            })),
+            .map((i) => toMenuItem(i)),
         })),
       };
     },
   }),
 
+  getReviews: defineAction({
+    description:
+      "Lists a restaurant's customer reviews, newest first, with the average rating and count.",
+    request: z.object({ restaurant_id: z.number().int().positive() }),
+    response: z.object({
+      reviews: z.array(reviewShape),
+      average: z.number(),
+      count: z.number(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.reviews)
+        .where(eq(schema.reviews.restaurantId, args.restaurant_id))
+        .orderBy(desc(schema.reviews.id));
+      const count = rows.length;
+      const average =
+        count === 0
+          ? 0
+          : Math.round((rows.reduce((s, r) => s + r.rating, 0) / count) * 10) / 10;
+      return {
+        reviews: rows.map((r) => ({
+          id: r.id,
+          restaurant_id: r.restaurantId,
+          reviewer_name: r.reviewerName,
+          rating: r.rating,
+          comment: r.comment,
+          created_at: r.createdAt.toISOString(),
+        })),
+        average,
+        count,
+      };
+    },
+  }),
+
+  addReview: defineAction({
+    description:
+      "A customer leaves a star rating + comment for a restaurant. The restaurant's rating and review count update from all reviews.",
+    request: z.object({
+      restaurant_id: z.number().int().positive(),
+      reviewer_name: z.string().trim().min(2).max(60),
+      rating: z.number().int().min(1).max(5),
+      comment: z.string().trim().min(1).max(500),
+    }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const restRows = await db
+        .select()
+        .from(schema.restaurants)
+        .where(eq(schema.restaurants.id, args.restaurant_id))
+        .limit(1);
+      if (!restRows[0]) throw new Error("Restaurant nahi mila.");
+      const inserted = await db
+        .insert(schema.reviews)
+        .values({
+          restaurantId: args.restaurant_id,
+          reviewerName: args.reviewer_name,
+          rating: args.rating,
+          comment: args.comment,
+        })
+        .returning({ id: schema.reviews.id });
+      const row = inserted[0];
+      if (!row) throw new Error("Review save nahi ho saka.");
+      // Rating + count dobara compute karo (average, 1 decimal).
+      const all = await db
+        .select()
+        .from(schema.reviews)
+        .where(eq(schema.reviews.restaurantId, args.restaurant_id));
+      const avg =
+        Math.round((all.reduce((s, r) => s + r.rating, 0) / all.length) * 10) / 10;
+      await db
+        .update(schema.restaurants)
+        .set({ rating: avg, reviewCount: all.length })
+        .where(eq(schema.restaurants.id, args.restaurant_id));
+      ctx.invalidateQueries();
+      return { id: row.id };
+    },
+  }),
+
+  setItemOptions: defineAction({
+    description:
+      "Sets a menu item's customisation option groups (e.g. Spicy — required radio choices with price changes). Sirf Owner kar sakta hai.",
+    request: z.object({
+      item_id: z.number().int().positive(),
+      options: z.array(itemOptionGroupShape).max(10).default([]),
+    }),
+    response: okResponse,
+    handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.menuItems)
+        .where(eq(schema.menuItems.id, args.item_id))
+        .limit(1);
+      if (!rows[0]) throw new Error("Menu item nahi mila.");
+      await db
+        .update(schema.menuItems)
+        .set({ optionsJson: JSON.stringify(args.options) })
+        .where(eq(schema.menuItems.id, args.item_id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
   placeOrder: defineAction({
     description:
-      "Places an order from a customer — Cash on Delivery ya Online payment (JazzCash / Easypaisa / SadaPay) — and returns the new order id and total.",
+      "Places an order from a customer — Cash on Delivery ya Online payment (JazzCash / Easypaisa / SadaPay) — and returns the new order id and total. Item options (customisation) price badhate hain, restaurant deal (% off) auto-apply hota hai, phir Platform Fee + VAT + Delivery Fee lagte hain.",
     request: z.object({
       customer_name: z.string().trim().min(1).max(80),
       customer_phone: z.string().trim().min(7).max(20),
@@ -387,6 +649,19 @@ export const Actions = {
           z.object({
             menu_item_id: z.number().int().positive(),
             qty: z.number().int().min(1).max(50),
+            // Foodpanda-style CORE (2026-12-03): customisation — chune hue
+            // options, special instructions, aur "item na mile to" pasand.
+            options: z
+              .array(
+                z.object({
+                  group: z.string().trim().min(1).max(60),
+                  choice: z.string().trim().min(1).max(60),
+                }),
+              )
+              .max(20)
+              .default([]),
+            instructions: z.string().trim().max(300).default(""),
+            if_unavailable: z.enum(["remove", "call", "replace"]).default("remove"),
           }),
         )
         .min(1)
@@ -394,6 +669,8 @@ export const Actions = {
       note: z.string().trim().max(300).default(""),
       payment_method: z.enum(["cod", "online"]).default("cod"),
       payment_txn_id: z.string().trim().max(100).default(""),
+      // Cutlery toggle (cart): false = "No cutlery provided".
+      cutlery: z.boolean().default(true),
     }),
     response: z.object({ order_id: z.number(), total: z.number() }),
     async handler(ctx, args) {
@@ -418,22 +695,67 @@ export const Actions = {
         .where(eq(schema.menuItems.restaurantId, args.restaurant_id));
       const byId = new Map(menuRows.map((m) => [m.id, m]));
 
-      const lines: { name: string; price: number; qty: number }[] = [];
+      const lines: z.infer<typeof orderItemShape>[] = [];
+      let originalSubtotal = 0;
       let subtotal = 0;
       for (const want of args.items) {
         const item = byId.get(want.menu_item_id);
         if (!item) throw new Error("Menu item nahi mila.");
         if (item.available !== 1)
           throw new Error(`"${item.name}" abhi available nahi hai.`);
-        lines.push({ name: item.name, price: item.price, qty: want.qty });
-        subtotal += item.price * want.qty;
+        // Options validate karo (group + choice item ke options mein hon)
+        // aur un ki price jodo; required group chhuna zaroori hai.
+        const groups = parseItemOptions(item.optionsJson);
+        const chosen: { group: string; choice: string; price: number }[] = [];
+        for (const g of groups) {
+          const pick = want.options.find((o) => o.group === g.group);
+          if (!pick) {
+            if (g.required)
+              throw new Error(
+                `"${item.name}" ke liye "${g.group}" chunna zaroori hai.`,
+              );
+            continue;
+          }
+          const choice = g.choices.find((c) => c.name === pick.choice);
+          if (!choice)
+            throw new Error(
+              `"${item.name}" mein "${g.group}" ka "${pick.choice}" option nahi hai.`,
+            );
+          chosen.push({ group: g.group, choice: choice.name, price: choice.price });
+        }
+        // Client ne extra groups bheje hon to reject karo (sasti price ka
+        // rasta band — server hi qeemat tay karta hai).
+        for (const o of want.options) {
+          if (!groups.some((g) => g.group === o.group))
+            throw new Error(
+              `"${item.name}" mein "${o.group}" option group nahi hai.`,
+            );
+        }
+        const unitOriginal =
+          item.price + chosen.reduce((s, c) => s + c.price, 0);
+        const unit = discountedPrice(unitOriginal, rest.discountPercent);
+        lines.push({
+          name: item.name,
+          price: unit,
+          qty: want.qty,
+          original_price: unitOriginal,
+          options: chosen,
+          instructions: want.instructions,
+          if_unavailable: want.if_unavailable,
+        });
+        originalSubtotal += unitOriginal * want.qty;
+        subtotal += unit * want.qty;
       }
       if (subtotal < rest.minOrder) {
         throw new Error(
           `Is restaurant ka minimum order Rs ${rest.minOrder} hai.`,
         );
       }
-      const total = subtotal + rest.deliveryFee;
+      const discountAmount = originalSubtotal - subtotal;
+      const { platformFee, vat, total } = computeOrderFees(
+        subtotal,
+        rest.deliveryFee,
+      );
       const now = new Date();
       const inserted = await db
         .insert(schema.orders)
@@ -450,6 +772,10 @@ export const Actions = {
           subtotal,
           deliveryFee: rest.deliveryFee,
           total,
+          platformFee,
+          vat,
+          discountAmount,
+          cutlery: args.cutlery ? 1 : 0,
           note: args.note,
           status: "new",
           paymentMethod: args.payment_method,
@@ -860,6 +1186,16 @@ export const Actions = {
       vendor_pin: z.string().trim().max(10).default(""),
       delivery_fee: z.number().int().min(0).max(10000).default(150),
       min_order: z.number().int().min(0).max(100000).default(0),
+      // Foodpanda-style CORE (2026-12-03): delivery time window, deal
+      // (% off, auto-applied) + voucher code, aur optional GPS coords
+      // (Distance sort). Rating/review_count reviews se bante hain —
+      // addRestaurant se set nahi hote.
+      delivery_time_min: z.number().int().min(1).max(300).default(25),
+      delivery_time_max: z.number().int().min(1).max(300).default(40),
+      discount_percent: z.number().int().min(0).max(90).default(0),
+      voucher_code: z.string().trim().max(30).default(""),
+      lat: z.number().min(-90).max(90).optional(),
+      lng: z.number().min(-180).max(180).optional(),
     }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
@@ -875,6 +1211,9 @@ export const Actions = {
       if (args.vendor_pin && !/^\d{4,10}$/.test(args.vendor_pin)) {
         throw new Error("Vendor PIN 4–10 digits ka hona chahiye.");
       }
+      if (args.delivery_time_max < args.delivery_time_min) {
+        throw new Error("Delivery time (max) min se kam nahi ho sakta.");
+      }
       const inserted = await db
         .insert(schema.restaurants)
         .values({
@@ -888,6 +1227,14 @@ export const Actions = {
           deliveryFee: args.delivery_fee,
           minOrder: args.min_order,
           isOpen: 1,
+          rating: 0,
+          reviewCount: 0,
+          deliveryTimeMin: args.delivery_time_min,
+          deliveryTimeMax: args.delivery_time_max,
+          discountPercent: args.discount_percent,
+          voucherCode: args.voucher_code,
+          lat: args.lat ?? null,
+          lng: args.lng ?? null,
         })
         .returning({ id: schema.restaurants.id });
       const row = inserted[0];
@@ -1022,14 +1369,7 @@ export const Actions = {
         .where(eq(schema.menuItems.restaurantId, args.restaurant_id))
         .orderBy(asc(schema.menuItems.id));
       return {
-        items: rows.map((i) => ({
-          id: i.id,
-          restaurant_id: i.restaurantId,
-          name: i.name,
-          description: i.description,
-          price: i.price,
-          available: i.available === 1,
-        })),
+        items: rows.map((i) => toMenuItem(i)),
       };
     },
   }),
@@ -1042,6 +1382,10 @@ export const Actions = {
       name: z.string().trim().min(1).max(100),
       description: z.string().trim().max(200).default(""),
       price: z.number().int().min(1).max(1000000),
+      // Foodpanda-style CORE (2026-12-03): category + options seedha
+      // add karte waqt bhi diye ja sakte hain.
+      category: z.string().trim().max(60).default(""),
+      options: z.array(itemOptionGroupShape).max(10).default([]),
     }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
@@ -1055,6 +1399,8 @@ export const Actions = {
           description: args.description,
           price: args.price,
           available: 1,
+          category: args.category,
+          optionsJson: JSON.stringify(args.options),
         })
         .returning({ id: schema.menuItems.id });
       const row = inserted[0];
@@ -1213,6 +1559,9 @@ export const Actions = {
       name: z.string().trim().min(1).max(100),
       description: z.string().trim().max(200).default(""),
       price: z.number().int().min(1).max(1000000),
+      // Foodpanda-style CORE (2026-12-03): category + options.
+      category: z.string().trim().max(60).default(""),
+      options: z.array(itemOptionGroupShape).max(10).default([]),
     }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
@@ -1225,6 +1574,8 @@ export const Actions = {
           description: args.description,
           price: args.price,
           available: 1,
+          category: args.category,
+          optionsJson: JSON.stringify(args.options),
         })
         .returning({ id: schema.menuItems.id });
       const row = inserted[0];

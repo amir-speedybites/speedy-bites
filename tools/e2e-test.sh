@@ -39,7 +39,7 @@ call "addMenuItem Zinger" addMenuItem '{"restaurant_id":1,"name":"Zinger Burger"
 call "getCatalog filled" getCatalog '{}' 'Test Biryani House' jar
 echo "== customer order =="
 call "placeOrder" placeOrder '{"customer_name":"Ahmed Test","customer_phone":"03001234567","address":"DHA Phase 5, House 12","area":"DHA Lahore","restaurant_id":1,"items":[{"menu_item_id":1,"qty":2},{"menu_item_id":2,"qty":1}],"note":"No onion"}' '"order_id":1' jar
-call "placeOrder total 1500" placeOrder '{"customer_name":"Ahmed Test","customer_phone":"03001234567","address":"DHA Phase 5, House 12","area":"DHA Lahore","restaurant_id":1,"items":[{"menu_item_id":1,"qty":2},{"menu_item_id":2,"qty":1}]}' '"total":1500' jar
+call "placeOrder total 1589" placeOrder '{"customer_name":"Ahmed Test","customer_phone":"03001234567","address":"DHA Phase 5, House 12","area":"DHA Lahore","restaurant_id":1,"items":[{"menu_item_id":1,"qty":2},{"menu_item_id":2,"qty":1}]}' '"total":1589' jar
 call "trackOrders" trackOrders '{"phone":"03001234567"}' 'Ahmed Test'
 call "registerRider" registerRider '{"name":"Bilal Rider","phone":"03009876543","vehicle":"Bike","area":"DHA Lahore"}' '"id":1'
 call "listRiders" listRiders '{}' 'Bilal Rider' jar
@@ -49,39 +49,40 @@ for s in accepted preparing on_the_way delivered; do
   call "setOrderStatus $s" setOrderStatus "{\"order_id\":1,\"status\":\"$s\"}" '"ok":true' jar
 done
 call "listOrders delivered" listOrders '{"limit":100}' '"delivered":1' jar
-call "listOrders revenue 1500" listOrders '{"limit":100}' '"revenue_today":1500' jar
+call "listOrders revenue 1589" listOrders '{"limit":100}' '"revenue_today":1589' jar
 call "trackOrders delivered" trackOrders '{"phone":"03001234567"}' '"status":"delivered"'
 call "applyBusinessSettings" applyBusinessSettings '{}' '"ok":true' jar
 echo "== part 2: rider cash, 5000 limit, settlement, online payment =="
-call "riderDashboard pending 1500" riderDashboard '{"phone":"03009876543"}' '"pending_cash":1500'
+call "riderDashboard pending 1589" riderDashboard '{"phone":"03009876543"}' '"pending_cash":1589'
 call "riderDashboard earnings 100" riderDashboard '{"phone":"03009876543"}' '"earnings":100'
 call "riderDashboard not blocked" riderDashboard '{"phone":"03009876543"}' '"blocked":false'
-call "listRiders pending cash" listRiders '{}' '"pending_cash":1500' jar
+call "listRiders pending cash" listRiders '{}' '"pending_cash":1589' jar
 call "placeOrder online no txn" placeOrder '{"customer_name":"Ahmed Test","customer_phone":"03001234567","address":"DHA Phase 5, House 12","area":"DHA Lahore","restaurant_id":1,"items":[{"menu_item_id":1,"qty":1}],"payment_method":"online","payment_txn_id":""}' 'transaction ID'
 call "placeOrder online" placeOrder '{"customer_name":"Ahmed Test","customer_phone":"03001234567","address":"DHA Phase 5, House 12","area":"DHA Lahore","restaurant_id":1,"items":[{"menu_item_id":1,"qty":1}],"payment_method":"online","payment_txn_id":"JC987654"}' '"order_id":3' jar
-call "placeOrder online total 550" placeOrder '{"customer_name":"Ahmed Test","customer_phone":"03001234567","address":"DHA Phase 5, House 12","area":"DHA Lahore","restaurant_id":1,"items":[{"menu_item_id":1,"qty":1}],"payment_method":"online","payment_txn_id":"JC987655"}' '"order_id":4' jar
+call "placeOrder online 4 total 591" placeOrder '{"customer_name":"Ahmed Test","customer_phone":"03001234567","address":"DHA Phase 5, House 12","area":"DHA Lahore","restaurant_id":1,"items":[{"menu_item_id":1,"qty":1}],"payment_method":"online","payment_txn_id":"JC987655"}' '"order_id":4' jar
+call "trackOrders online total 591" trackOrders '{"phone":"03001234567"}' '"total":591'
 call "assignRider order3 online" assignRider '{"order_id":3,"rider_id":1}' '"ok":true' jar
 call "setOrderStatus order3 delivered" setOrderStatus '{"order_id":3,"status":"delivered"}' '"ok":true' jar
-call "riderDashboard online adds no cash" riderDashboard '{"phone":"03009876543"}' '"pending_cash":1500'
+call "riderDashboard online adds no cash" riderDashboard '{"phone":"03009876543"}' '"pending_cash":1589'
 call "riderDashboard earnings 200" riderDashboard '{"phone":"03009876543"}' '"earnings":200'
 call "addMenuItem Biryani Platter 5000" addMenuItem '{"restaurant_id":1,"name":"Biryani Platter","description":"Family platter","price":5000}' '"id":3' jar
 call "placeOrder COD big" placeOrder '{"customer_name":"Ahmed Test","customer_phone":"03001234567","address":"DHA Phase 5, House 12","area":"DHA Lahore","restaurant_id":1,"items":[{"menu_item_id":3,"qty":1}]}' '"order_id":5' jar
 call "assignRider order5" assignRider '{"order_id":5,"rider_id":1}' '"ok":true' jar
 call "setOrderStatus order5 delivered" setOrderStatus '{"order_id":5,"status":"delivered"}' '"ok":true' jar
-call "riderDashboard pending 6650" riderDashboard '{"phone":"03009876543"}' '"pending_cash":6650'
+call "riderDashboard pending 7010" riderDashboard '{"phone":"03009876543"}' '"pending_cash":7010'
 call "riderDashboard blocked" riderDashboard '{"phone":"03009876543"}' '"blocked":true'
 call "placeOrder COD small" placeOrder '{"customer_name":"Ahmed Test","customer_phone":"03001234567","address":"DHA Phase 5, House 12","area":"DHA Lahore","restaurant_id":1,"items":[{"menu_item_id":1,"qty":1}]}' '"order_id":6' jar
 call "assignRider blocked by cash limit" assignRider '{"order_id":6,"rider_id":1}' 'limit Rs 5000' jar
 call "submitSettlement too much" submitSettlement '{"rider_id":1,"method":"jazzcash","txn_id":"TXN999","amount":99999}' 'zyada nahi ho sakti'
-call "submitSettlement" submitSettlement '{"rider_id":1,"method":"jazzcash","txn_id":"TXN12345","amount":6650}' '"id":1'
+call "submitSettlement" submitSettlement '{"rider_id":1,"method":"jazzcash","txn_id":"TXN12345","amount":7010}' '"id":1'
 call "listSettlements pending" listSettlements '{}' 'TXN12345' jar
-call "riderDashboard pending before confirm" riderDashboard '{"phone":"03009876543"}' '"pending_cash":6650'
+call "riderDashboard pending before confirm" riderDashboard '{"phone":"03009876543"}' '"pending_cash":7010'
 call "confirmSettlement" confirmSettlement '{"settlement_id":1}' '"ok":true' jar
 call "riderDashboard pending 0 after confirm" riderDashboard '{"phone":"03009876543"}' '"pending_cash":0'
 call "riderDashboard unblocked" riderDashboard '{"phone":"03009876543"}' '"blocked":false'
 call "assignRider order6 after settlement" assignRider '{"order_id":6,"rider_id":1}' '"ok":true' jar
 call "setOrderStatus order6 delivered" setOrderStatus '{"order_id":6,"status":"delivered"}' '"ok":true' jar
-call "riderDashboard pending 550" riderDashboard '{"phone":"03009876543"}' '"pending_cash":550'
+call "riderDashboard pending 591" riderDashboard '{"phone":"03009876543"}' '"pending_cash":591'
 call "riderDashboard earnings 400" riderDashboard '{"phone":"03009876543"}' '"earnings":400'
 call "listSettlements confirmed" listSettlements '{"status":"confirmed"}' 'TXN12345' jar
 call "confirmSettlement twice fails" confirmSettlement '{"settlement_id":1}' 'pehle hi confirm' jar
@@ -105,6 +106,35 @@ call "placeOrder no GPS" placeOrder '{"customer_name":"Ahmed Test","customer_pho
 call "assignRider order8" assignRider '{"order_id":8,"rider_id":1}' '"ok":true' jar
 call "riderOrders no-GPS lat null" riderOrders '{"phone":"03009876543"}' '"customer_lat":null'
 call "riderOrders unknown rider" riderOrders '{"phone":"03000000000"}' 'koi rider registration nahi'
+echo "== foodpanda CORE: deals, options, reviews, fee breakdown (2026-12-03) =="
+call "addRestaurant deal+voucher+coords" addRestaurant '{"name":"Deal Diner","area":"DHA Lahore","cuisine":"Fast Food","delivery_fee":150,"min_order":0,"discount_percent":10,"voucher_code":"DEAL10","delivery_time_min":20,"delivery_time_max":30,"lat":31.5,"lng":74.35}' '"id":4' jar
+call "getCatalog deal fields" getCatalog '{}' '"discount_percent":10' jar
+call "getCatalog voucher" getCatalog '{}' '"voucher_code":"DEAL10"' jar
+call "getCatalog delivery time" getCatalog '{}' '"delivery_time_min":20' jar
+call "getCatalog lat" getCatalog '{}' '"lat":31.5' jar
+call "addMenuItem with category+options" addMenuItem '{"restaurant_id":4,"name":"Deal Burger","description":"Cheesy burger","price":1000,"category":"Burgers","options":[{"group":"Spicy","required":true,"choices":[{"name":"Mild","price":0},{"name":"Hot","price":50}]},{"group":"Cheese","required":false,"choices":[{"name":"Extra Cheese","price":80}]}]}' '"id":5' jar
+call "getCatalog item category" getCatalog '{}' '"category":"Burgers"' jar
+call "getCatalog item options" getCatalog '{}' '"group":"Spicy"' jar
+call "getReviews empty" getReviews '{"restaurant_id":4}' '"reviews":[]'
+call "addReview" addReview '{"restaurant_id":4,"reviewer_name":"Ahmed Test","rating":5,"comment":"Biryani zabardast thi!"}' '"id":1'
+call "getReviews has review" getReviews '{"restaurant_id":4}' 'Biryani zabardast thi!'
+call "getCatalog rating after review" getCatalog '{}' '"rating":5' jar
+call "getCatalog review_count after review" getCatalog '{}' '"review_count":1' jar
+call "placeOrder missing required option fails" placeOrder '{"customer_name":"Ahmed Test","customer_phone":"03001234567","address":"DHA Phase 5, House 12","area":"DHA Lahore","restaurant_id":4,"items":[{"menu_item_id":5,"qty":1}]}' 'chunna zaroori hai' jar
+call "placeOrder with options+deal" placeOrder '{"customer_name":"Ahmed Test","customer_phone":"03001234567","address":"DHA Phase 5, House 12","area":"DHA Lahore","restaurant_id":4,"items":[{"menu_item_id":5,"qty":1,"options":[{"group":"Spicy","choice":"Hot"}],"instructions":"Extra ketchup","if_unavailable":"call"}],"cutlery":false}' '"order_id":9' jar
+call "trackOrders options total 1163" trackOrders '{"phone":"03001234567"}' '"total":1163'
+call "trackOrders platform fee 20" trackOrders '{"phone":"03001234567"}' '"platform_fee":20'
+call "trackOrders vat 48" trackOrders '{"phone":"03001234567"}' '"vat":48'
+call "trackOrders discount 105" trackOrders '{"phone":"03001234567"}' '"discount_amount":105'
+call "trackOrders cutlery false" trackOrders '{"phone":"03001234567"}' '"cutlery":false'
+call "trackOrders option choice" trackOrders '{"phone":"03001234567"}' '"choice":"Hot"'
+call "trackOrders instructions" trackOrders '{"phone":"03001234567"}' '"instructions":"Extra ketchup"'
+call "addMenuItem plain fries" addMenuItem '{"restaurant_id":4,"name":"Fries","description":"Crispy fries","price":500,"category":"Sides"}' '"id":6' jar
+call "placeOrder plain no options" placeOrder '{"customer_name":"Ahmed Test","customer_phone":"03001234567","address":"DHA Phase 5, House 12","area":"DHA Lahore","restaurant_id":4,"items":[{"menu_item_id":6,"qty":1}]}' '"order_id":10' jar
+call "trackOrders plain total 644" trackOrders '{"phone":"03001234567"}' '"total":644'
+call "setItemOptions owner" setItemOptions '{"item_id":6,"options":[{"group":"Size","required":true,"choices":[{"name":"Regular","price":0},{"name":"Large","price":100}]}]}' '"ok":true' jar
+call "getCatalog setItemOptions visible" getCatalog '{}' '"group":"Size"' jar
+call "setItemOptions anon 403" setItemOptions '{"item_id":6,"options":[]}' 'Owner PIN zaroori hai'
 echo "== client bundle carries new UI strings =="
 # Full app (Order + Mera Order + Rider + Owner tabs) ab /owner/ par hai —
 # is liye UI strings owner bundle mein dhoondo (client-dist-owner), na ke
@@ -112,6 +142,11 @@ echo "== client bundle carries new UI strings =="
 for s in "Maps par rasta dekho" "Customer tak rasta" "Meri location use karo" "google.com/maps/dir" "google.com/maps/search" "tel:" "Mere orders"; do
   if grep -qF "$s" ~/workspace/goals/speedy-bites-hosting/deploy/client-dist-owner/assets/*.js; then PASS=$((PASS+1)); echo "PASS  bundle contains '$s'";
   else FAIL=$((FAIL+1)); echo "FAIL  bundle missing '$s'"; fi
+done
+# Customer app bundle (client-dist-customer) — Foodpanda-style CORE strings.
+for s in "Review payment and address" "Cutlery" "Platform Fee" "Customers kya kehte hain" "Search in menu" "Customise" "Available deals" "Ratings 4+"; do
+  if grep -qF "$s" ~/workspace/goals/speedy-bites-hosting/deploy/client-dist-customer/assets/*.js; then PASS=$((PASS+1)); echo "PASS  customer bundle contains '$s'";
+  else FAIL=$((FAIL+1)); echo "FAIL  customer bundle missing '$s'"; fi
 done
 echo "== validation / errors =="
 call "bad phone validation" placeOrder '{"customer_name":"X","customer_phone":"12","address":"DHA Phase 5","restaurant_id":1,"items":[{"menu_item_id":1,"qty":1}]}' 'invalid args'

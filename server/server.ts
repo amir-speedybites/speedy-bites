@@ -85,6 +85,7 @@ const OWNER_ONLY_ACTIONS = new Set([
   "addMenuItem",
   "setMenuItemAvailable",
   "deleteMenuItem",
+  "setItemOptions",
   "setRiderStatus",
   "applyBusinessSettings",
   "listOrders",

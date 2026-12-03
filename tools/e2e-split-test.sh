@@ -246,8 +246,8 @@ call "vendorMenu available false" vendorMenu '{"restaurant_id":1,"pin":"5555"}' 
 call "vendorSetMenuItemAvailable true" vendorSetMenuItemAvailable '{"restaurant_id":1,"pin":"5555","item_id":1,"available":true}' '"ok":true'
 
 echo "== customer order flow (both restaurants) =="
-call "placeOrder R1 2x Biryani total 1050" placeOrder '{"customer_name":"Ahmed Test","customer_phone":"03001234567","address":"DHA Phase 5, House 12","area":"DHA Lahore","restaurant_id":1,"items":[{"menu_item_id":1,"qty":2}]}' '"total":1050'
-call "placeOrder R2 1x Pizza total 950" placeOrder '{"customer_name":"Sara Test","customer_phone":"03007654321","address":"DHA Phase 5, House 9","area":"DHA Lahore","restaurant_id":2,"items":[{"menu_item_id":2,"qty":1}]}' '"total":950'
+call "placeOrder R1 2x Biryani total 1116" placeOrder '{"customer_name":"Ahmed Test","customer_phone":"03001234567","address":"DHA Phase 5, House 12","area":"DHA Lahore","restaurant_id":1,"items":[{"menu_item_id":1,"qty":2}]}' '"total":1116'
+call "placeOrder R2 1x Pizza total 1011" placeOrder '{"customer_name":"Sara Test","customer_phone":"03007654321","address":"DHA Phase 5, House 9","area":"DHA Lahore","restaurant_id":2,"items":[{"menu_item_id":2,"qty":1}]}' '"total":1011'
 call "trackOrders Ahmed" trackOrders '{"phone":"03001234567"}' 'Ahmed Test'
 call "getCatalog shows vendor phone (business number)" getCatalog '{}' '03001112222'
 call_absent "getCatalog hides vendor PIN" getCatalog '{}' '5555'
@@ -276,15 +276,35 @@ call "riderOrders empty before assign" riderOrders '{"phone":"03009876543"}' '"o
 call "assignRider order 1" assignRider '{"order_id":1,"rider_id":1}' '"ok":true' jar
 call "riderOrders has ready order" riderOrders '{"phone":"03009876543"}' '"status":"ready"'
 call "setOrderStatus order 1 delivered (owner)" setOrderStatus '{"order_id":1,"status":"delivered"}' '"ok":true' jar
-call "riderDashboard pending 1050" riderDashboard '{"phone":"03009876543"}' '"pending_cash":1050'
+call "riderDashboard pending 1116" riderDashboard '{"phone":"03009876543"}' '"pending_cash":1116'
 call "riderDashboard earnings 100" riderDashboard '{"phone":"03009876543"}' '"earnings":100'
 call "riderDashboard not blocked" riderDashboard '{"phone":"03009876543"}' '"blocked":false'
-call "submitSettlement jazzcash 1050" submitSettlement '{"rider_id":1,"method":"jazzcash","txn_id":"TXN123","amount":1050}' '"id":1'
+call "submitSettlement jazzcash 1116" submitSettlement '{"rider_id":1,"method":"jazzcash","txn_id":"TXN123","amount":1116}' '"id":1'
 call "confirmSettlement" confirmSettlement '{"settlement_id":1}' '"ok":true' jar
 call "riderDashboard pending 0 after settlement" riderDashboard '{"phone":"03009876543"}' '"pending_cash":0'
 call "vendorSales R1 delivered 1" vendorSales '{"restaurant_id":1,"pin":"5555"}' '"today_delivered":1'
-call "vendorSales R1 revenue 1050 after delivery" vendorSales '{"restaurant_id":1,"pin":"5555"}' '"total_revenue":1050'
-call "vendorSales R1 today revenue 1050" vendorSales '{"restaurant_id":1,"pin":"5555"}' '"today_revenue":1050'
+call "vendorSales R1 revenue 1116 after delivery" vendorSales '{"restaurant_id":1,"pin":"5555"}' '"total_revenue":1116'
+call "vendorSales R1 today revenue 1116" vendorSales '{"restaurant_id":1,"pin":"5555"}' '"today_revenue":1116'
+
+echo "== foodpanda CORE: deals, options, reviews, fee breakdown (2026-12-03) =="
+call "addRestaurant R3 deal+voucher" addRestaurant '{"name":"Deal Diner","area":"DHA Lahore","cuisine":"Fast Food","phone":"03005556666","vendor_pin":"1111","discount_percent":15,"voucher_code":"DEAL15","delivery_time_min":15,"delivery_time_max":25,"lat":31.5,"lng":74.35}' '"id":3' jar
+call "getCatalog R3 discount" getCatalog '{}' '"discount_percent":15' jar
+call "getCatalog R3 voucher" getCatalog '{}' '"voucher_code":"DEAL15"' jar
+call "vendorAddMenuItem R3 with options" vendorAddMenuItem '{"restaurant_id":3,"pin":"1111","name":"Deal Burger","description":"Cheesy","price":1000,"category":"Burgers","options":[{"group":"Spicy","required":true,"choices":[{"name":"Mild","price":0},{"name":"Hot","price":50}]}]}' '"id":3'
+call "vendorMenu R3 options" vendorMenu '{"restaurant_id":3,"pin":"1111"}' '"group":"Spicy"'
+call "vendorMenu R3 category" vendorMenu '{"restaurant_id":3,"pin":"1111"}' '"category":"Burgers"'
+call "getReviews R3 empty" getReviews '{"restaurant_id":3}' '"reviews":[]'
+call "addReview R3" addReview '{"restaurant_id":3,"reviewer_name":"Sara Test","rating":4,"comment":"Acha khana tha!"}' '"id":1'
+call "getReviews R3 has review" getReviews '{"restaurant_id":3}' 'Acha khana tha!'
+call "getCatalog R3 rating after review" getCatalog '{}' '"rating":4' jar
+call "getCatalog R3 review_count after review" getCatalog '{}' '"review_count":1' jar
+call "placeOrder R3 missing required option fails" placeOrder '{"customer_name":"Sara Test","customer_phone":"03007654321","address":"DHA Phase 5, House 9","area":"DHA Lahore","restaurant_id":3,"items":[{"menu_item_id":3,"qty":1}]}' 'chunna zaroori hai'
+call "placeOrder R3 with options" placeOrder '{"customer_name":"Sara Test","customer_phone":"03007654321","address":"DHA Phase 5, House 9","area":"DHA Lahore","restaurant_id":3,"items":[{"menu_item_id":3,"qty":1,"options":[{"group":"Spicy","choice":"Hot"}]}],"cutlery":false}' '"order_id":3'
+call "trackOrders R3 total 1109" trackOrders '{"phone":"03007654321"}' '"total":1109'
+call "trackOrders R3 vat 46" trackOrders '{"phone":"03007654321"}' '"vat":46'
+call "trackOrders R3 discount 157" trackOrders '{"phone":"03007654321"}' '"discount_amount":157'
+call "trackOrders R3 cutlery false" trackOrders '{"phone":"03007654321"}' '"cutlery":false'
+call "trackOrders R3 option choice" trackOrders '{"phone":"03007654321"}' '"choice":"Hot"'
 
 echo "== summary: PASS=$PASS FAIL=$FAIL =="
 [ "$FAIL" = "0" ]

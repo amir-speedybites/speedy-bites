@@ -127,6 +127,31 @@ const MIGRATION_STATEMENTS: string[] = [
   `ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS phone TEXT NOT NULL DEFAULT ''`,
   `ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS vendor_pin TEXT NOT NULL DEFAULT ''`,
   `ALTER TYPE order_status ADD VALUE IF NOT EXISTS 'ready'`,
+  // Foodpanda-style CORE (2026-12-03): ratings, deals, item options,
+  // reviews, fee breakdown. Purane rows ke liye safe defaults hain.
+  `ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS rating DOUBLE PRECISION NOT NULL DEFAULT 0`,
+  `ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS review_count INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS delivery_time_min INTEGER NOT NULL DEFAULT 25`,
+  `ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS delivery_time_max INTEGER NOT NULL DEFAULT 40`,
+  `ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS discount_percent INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS voucher_code TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS lat DOUBLE PRECISION`,
+  `ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS lng DOUBLE PRECISION`,
+  `ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS options_json TEXT NOT NULL DEFAULT '[]'`,
+  `CREATE TABLE IF NOT EXISTS reviews (
+    id SERIAL PRIMARY KEY,
+    restaurant_id INTEGER NOT NULL,
+    reviewer_name TEXT NOT NULL,
+    rating INTEGER NOT NULL,
+    comment TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE INDEX IF NOT EXISTS reviews_restaurant_id_idx ON reviews (restaurant_id)`,
+  `ALTER TABLE orders ADD COLUMN IF NOT EXISTS platform_fee INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE orders ADD COLUMN IF NOT EXISTS vat INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE orders ADD COLUMN IF NOT EXISTS discount_amount INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE orders ADD COLUMN IF NOT EXISTS cutlery INTEGER NOT NULL DEFAULT 1`,
 ];
 
 async function migrate(db: AppDb): Promise<void> {
