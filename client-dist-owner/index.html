@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <meta name="color-scheme" content="light dark" />
+    <meta
+      name="description"
+      content="Speedy Bites — DHA Lahore mein khana order karein. Delivery Rs 150, cash on delivery."
+    />
+    <!-- Install-as-app metadata: jab ye page phone ke browser mein khule to
+         "Install app / Add to Home screen" ke liye naam, rang aur standalone
+         mode yahin se milta hai. Manifest ASAL file hai (standalone deploy
+         par /owner/manifest-owner.webmanifest). STATIC link served
+         index.html mein zaroori hai — Chrome manifest ko page parse karte
+         waqt dhoondta hai; sirf main.tsx ki runtime injection mobile Chrome
+         par beforeinstallprompt se pehle nahi pahunchti thi (2026-12-03).
+         Is liye link YAHAN NAHI likha — Bun ka HTML bundler absolute link
+         ko file samajh kar build fail kar deta hai — tools/build-client-owner.mjs
+         build ke baad client-dist-owner/index.html mein static link
+         inject karta hai. main.tsx wali injection fallback hai. blob: URL
+         manifest Chrome mein installability ke liye nahi chalta.
+         (2026-12-03 scope fix: ye app ab /owner/ par hai — root / sirf
+         chooser page hai — is liye manifest + SW dono /owner/ ke hain.) -->
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#e8400c" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#ff5a26" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Speedy Bites — Owner" />
+    <!-- Empty inline icon: stops the browser fetching /favicon.ico, which
+         lives outside the space's routes and fails auth. -->
+    <link rel="icon" href="data:," />
+    <title>Speedy Bites — Owner</title>
+    
+  <link rel="stylesheet" crossorigin href="./assets/index-jxpa3jsv.css"><script type="module" crossorigin src="./assets/index-a76ntk47.js"></script>  <link rel="manifest" href="/owner/manifest-owner.webmanifest" />
+  </head>
+  <body>
+    <div
+      data-generated-space-root=""
+      data-generated-space-slug="food-delivery-app"
+    ></div>
+  </body>
+</html>

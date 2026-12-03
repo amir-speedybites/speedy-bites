@@ -49,25 +49,31 @@ get_absent() { # get_absent <label> <path> <must-NOT-appear>
   else PASS=$((PASS+1)); echo "PASS  $label"; fi
 }
 
-echo "== static routes: 3 apps + root app =="
+echo "== static routes: 4 apps + chooser root =="
 get_check "GET /customer/ title" "/customer/" "Speedy Bites — Customer"
 get_check "GET /rider/ title" "/rider/" "Speedy Bites — Rider"
 get_check "GET /vendor/ title" "/vendor/" "Speedy Bites — Vendor"
-get_check "GET / root app title" "/" "Speedy Bites"
-get_absent "GET / root is NOT customer app" "/" "Speedy Bites — Customer"
+get_check "GET /owner/ title" "/owner/" "Speedy Bites — Owner"
+get_check "GET / chooser title" "/" "Speedy Bites — DHA Lahore"
+get_absent "GET / chooser is NOT customer app" "/" "Speedy Bites — Customer"
+get_absent "GET / chooser is NOT owner app" "/" "Speedy Bites — Owner"
 get_check "GET /customer/ bundle" "/customer/" "assets/index-"
+get_check "GET /owner/ bundle" "/owner/" "assets/index-"
 get_check "GET /customer/manifest" "/customer/manifest-customer.webmanifest" '"id": "/customer/"'
 get_check "GET /rider/manifest" "/rider/manifest-rider.webmanifest" '"id": "/rider/"'
 get_check "GET /vendor/manifest" "/vendor/manifest-vendor.webmanifest" '"id": "/vendor/"'
+get_check "GET /owner/manifest" "/owner/manifest-owner.webmanifest" '"id": "/owner/"'
 get_check "GET /customer/sw" "/customer/sw-customer.js" "skipWaiting"
 get_check "GET /rider/sw" "/rider/sw-rider.js" "skipWaiting"
 get_check "GET /vendor/sw" "/vendor/sw-vendor.js" "skipWaiting"
+get_check "GET /owner/sw" "/owner/sw-owner.js" "skipWaiting"
 
 echo "== PWA: alag brand rang, icons, service worker (2026-12-03) =="
-# Har app ka apna rang: Customer hara, Rider narangi, Vendor neela.
-# Manifest theme_color teenon mein alag + served index.html ke light
-# theme-color meta se match; background_color bhi teenon mein alag.
-for spec in "customer:#16a34a" "rider:#ea580c" "vendor:#1d4ed8"; do
+# Har app ka apna rang: Customer hara, Rider narangi, Vendor neela, Owner
+# surkh-narangi (#e8400c, purani root app ka rang — tabdeel nahi hua).
+# Manifest theme_color chaaron mein alag + served index.html ke light
+# theme-color meta se match; background_color bhi chaaron mein alag.
+for spec in "customer:#16a34a" "rider:#ea580c" "vendor:#1d4ed8" "owner:#e8400c"; do
   app="${spec%%:*}"; want="${spec##*:}"
   man=$(curl -s "$BASE/$app/manifest-$app.webmanifest")
   theme=$(echo "$man" | sed -n 's/.*"theme_color": *"\([^"]*\)".*/\1/p')
@@ -102,13 +108,75 @@ for spec in "customer:#16a34a" "rider:#ea580c" "vendor:#1d4ed8"; do
   ctype=$(curl -s -o /dev/null -w "%{http_code} %{content_type}" "$BASE/$app/sw-$app.js")
   if echo "$ctype" | grep -q "^200 text/javascript"; then PASS=$((PASS+1)); echo "PASS  SW $app serve ($ctype)";
   else FAIL=$((FAIL+1)); echo "FAIL  SW $app serve -> $ctype (expected 200 text/javascript)"; fi
+  # STATIC manifest link (2026-12-03 fix): served index.html mein link
+  # HTML bytes mein hona chahiye — Chrome manifest ko parse-time par
+  # dhoondta hai; sirf main.tsx ki runtime injection mobile Chrome par
+  # beforeinstallprompt se pehle nahi pahunchti thi, is liye phone par
+  # Install button/menu kabhi nahi aaya.
+  if echo "$html" | grep -qF "<link rel=\"manifest\" href=\"/$app/manifest-$app.webmanifest\""; then
+    PASS=$((PASS+1)); echo "PASS  index.html $app static manifest link"
+  else FAIL=$((FAIL+1)); echo "FAIL  index.html $app mein static manifest link nahi mila"; fi
+  # Built JS bundle mein SW registration ABSOLUTE path se ho (document
+  # .baseURI par bharosa nahi — SPA fallback kisi bhi /<app>/... route par
+  # index.html de sakta hai) + apple-touch-icon asset serve ho.
+  jsfile=$(echo "$html" | grep -o '\./assets/[^"]*\.js' | head -1 | sed 's|^\./||')
+  jsbundle=$(curl -s "$BASE/$app/$jsfile")
+  if echo "$jsbundle" | grep -qF "/$app/sw-$app.js"; then
+    PASS=$((PASS+1)); echo "PASS  bundle $app SW absolute path /$app/sw-$app.js"
+  else FAIL=$((FAIL+1)); echo "FAIL  bundle $app mein absolute SW path nahi mila"; fi
+  iconasset=$(echo "$jsbundle" | grep -o 'assets/icon-192-[^"]*\.png' | head -1)
+  if [ -n "$iconasset" ]; then
+    icode=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/$app/$iconasset")
+    if [ "$icode" = "200" ]; then PASS=$((PASS+1)); echo "PASS  apple-touch-icon asset $app/$iconasset 200";
+    else FAIL=$((FAIL+1)); echo "FAIL  apple-touch-icon asset $app/$iconasset -> HTTP $icode"; fi
+  else FAIL=$((FAIL+1)); echo "FAIL  bundle $app mein icon-192 asset nahi mila"; fi
 done
-if [ "$THEME_customer" != "$THEME_rider" ] && [ "$THEME_rider" != "$THEME_vendor" ] && [ "$THEME_customer" != "$THEME_vendor" ]; then
-  PASS=$((PASS+1)); echo "PASS  manifest theme_color teenon mein alag ($THEME_customer / $THEME_rider / $THEME_vendor)"
-else FAIL=$((FAIL+1)); echo "FAIL  manifest theme_color alag nahi: $THEME_customer / $THEME_rider / $THEME_vendor"; fi
-if [ "$BG_customer" != "$BG_rider" ] && [ "$BG_rider" != "$BG_vendor" ] && [ "$BG_customer" != "$BG_vendor" ]; then
-  PASS=$((PASS+1)); echo "PASS  manifest background_color teenon mein alag ($BG_customer / $BG_rider / $BG_vendor)"
-else FAIL=$((FAIL+1)); echo "FAIL  manifest background_color alag nahi: $BG_customer / $BG_rider / $BG_vendor"; fi
+if [ "$THEME_customer" != "$THEME_rider" ] && [ "$THEME_rider" != "$THEME_vendor" ] && [ "$THEME_vendor" != "$THEME_owner" ] && [ "$THEME_customer" != "$THEME_vendor" ] && [ "$THEME_customer" != "$THEME_owner" ] && [ "$THEME_rider" != "$THEME_owner" ]; then
+  PASS=$((PASS+1)); echo "PASS  manifest theme_color chaaron mein alag ($THEME_customer / $THEME_rider / $THEME_vendor / $THEME_owner)"
+else FAIL=$((FAIL+1)); echo "FAIL  manifest theme_color alag nahi: $THEME_customer / $THEME_rider / $THEME_vendor / $THEME_owner"; fi
+if [ "$BG_customer" != "$BG_rider" ] && [ "$BG_rider" != "$BG_vendor" ] && [ "$BG_vendor" != "$BG_owner" ] && [ "$BG_customer" != "$BG_vendor" ] && [ "$BG_customer" != "$BG_owner" ] && [ "$BG_rider" != "$BG_owner" ]; then
+  PASS=$((PASS+1)); echo "PASS  manifest background_color chaaron mein alag ($BG_customer / $BG_rider / $BG_vendor / $BG_owner)"
+else FAIL=$((FAIL+1)); echo "FAIL  manifest background_color alag nahi: $BG_customer / $BG_rider / $BG_vendor / $BG_owner"; fi
+
+echo "== scopes disjoint + chooser (2026-12-03 scope fix) =="
+# Har app ka manifest scope/start_url/id usi app ke route se match kare;
+# chaaron scopes alag hon aur koi scope doosri app ke start_url ka prefix
+# na ho — warna Chrome aik installed app ke andar doosri ka link khol de ga
+# (pehle root / ka scope / sab kuch capture kar leta tha).
+for app in customer rider vendor owner; do
+  man=$(curl -s "$BASE/$app/manifest-$app.webmanifest")
+  scope=$(echo "$man" | sed -n 's/.*"scope": *"\([^"]*\)".*/\1/p')
+  start=$(echo "$man" | sed -n 's/.*"start_url": *"\([^"]*\)".*/\1/p')
+  mid=$(echo "$man" | sed -n 's/.*"id": *"\([^"]*\)".*/\1/p')
+  if [ "$scope" = "/$app/" ] && [ "$start" = "/$app/" ] && [ "$mid" = "/$app/" ]; then
+    PASS=$((PASS+1)); echo "PASS  manifest $app scope/start_url/id /$app/"
+  else
+    FAIL=$((FAIL+1)); echo "FAIL  manifest $app scope='$scope' start_url='$start' id='$mid' (expected /$app/)"
+  fi
+  eval "SCOPE_$app=\"$scope\"; START_$app=\"$start\""
+done
+overlap=0
+for a in customer rider vendor owner; do
+  for b in customer rider vendor owner; do
+    [ "$a" = "$b" ] && continue
+    eval "sa=\$SCOPE_$a; sb=\$START_$b"
+    case "$sb" in "$sa"*) overlap=1; echo "FAIL  scope /$a/ ($sa) overlaps start_url /$b/ ($sb)";; esac
+  done
+done
+if [ "$overlap" = 0 ]; then PASS=$((PASS+1)); echo "PASS  scopes disjoint — koi scope doosri app ke start_url ka prefix nahi";
+else FAIL=$((FAIL+1)); echo "FAIL  scopes overlap karte hain"; fi
+# Root / chooser hai: chaaron apps ke links hon, manifest link NA ho.
+for app in customer rider vendor owner; do
+  get_check "GET / chooser link /$app/" "/" "href=\"/$app/\""
+done
+get_absent "GET / chooser mein manifest link nahi" "/" 'rel="manifest"'
+get_absent "GET / chooser mein serviceWorker nahi" "/" 'serviceWorker'
+# Purani root PWA files ab 404 (root par koi manifest/sw nahi).
+for p in /manifest.webmanifest /sw.js; do
+  code=$(curl -s -o /dev/null -w "%{http_code}" "$BASE$p")
+  if [ "$code" = "404" ]; then PASS=$((PASS+1)); echo "PASS  GET $p -> 404";
+  else FAIL=$((FAIL+1)); echo "FAIL  GET $p -> HTTP $code (expected 404)"; fi
+done
 
 echo "== browser-resolution regression (blank-page bug 2026-12-03) =="
 # Asal wajah: /customer (baghair trailing slash) par browser index.html ke
@@ -116,7 +184,7 @@ echo "== browser-resolution regression (blank-page bug 2026-12-03) =="
 # nahi milta, SPA fallback HTML de deta hai, JS parse fail -> BILKUL KHAALI
 # safha. Is liye: (1) bare /<app> -> 301 /<app>/, (2) /<app>/actions kaam
 # kare, (3) ghalat /assets/<app-bundle> par 404 aaye (HTML masking nahi).
-for app in customer rider vendor; do
+for app in customer rider vendor owner; do
   code=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/$app")
   loc=$(curl -s -o /dev/null -w "%{redirect_url}" "$BASE/$app")
   if [ "$code" = "301" ] && [ "$loc" = "$BASE/$app/" ]; then PASS=$((PASS+1)); echo "PASS  GET /$app -> 301 /$app/";

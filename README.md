@@ -45,9 +45,30 @@ project-local `./data/pglite` — gitignored).
 Client dobara build karna ho (artifact source badalne ke baad):
 
 ```bash
-bun tools/build-client.mjs   # app dir se chalana zaroori nahi — paths absolute hain
+bun tools/build-client-owner.mjs   # owner app (/owner/) — food-delivery-app dir se
+bun tools/build-client-app.mjs customer  # /customer/
+bun tools/build-client-app.mjs rider     # /rider/
+bun tools/build-client-app.mjs vendor    # /vendor/
 bun tools/sync-actions.mjs   # actions.ts dobara sync karein
 ```
+
+## Chaar apps + scopes (2026-12-03)
+
+EK service, chaar frontends — har app ka apna manifest + service worker +
+scope hai, aur scopes **disjoint** hain (koi overlap nahi), taake Chrome
+kisi aik installed app ke andar doosri ka link na khole:
+
+| App | Route | Scope | Manifest |
+|---|---|---|---|
+| Customer | /customer/ | /customer/ | /customer/manifest-customer.webmanifest |
+| Rider | /rider/ | /rider/ | /rider/manifest-rider.webmanifest |
+| Vendor | /vendor/ | /vendor/ | /vendor/manifest-vendor.webmanifest |
+| Owner (full app: Order + Mera Order + Rider + Owner tabs) | /owner/ | /owner/ | /owner/manifest-owner.webmanifest |
+
+Root `/` sirf aik halka chooser page hai (chooser.html) — koi app, koi
+manifest, koi scope nahi. **Purani single app (root `/`, scope `/`) phone
+se UNINSTALL karni hogi** — warna us ki installed scope `/` ab bhi
+/customer waghera ke links capture kar le gi.
 
 ## Deploy (Render + Neon)
 
@@ -78,6 +99,6 @@ bun tools/sync-actions.mjs   # actions.ts dobara sync karein
 - Owner PIN simple gate hai (test ke liye kaafi) — bank-grade auth nahi.
 - Render free sota hai — UptimeRobot ping zaroori hai warna pehli load slow.
 - Client bundle is package mein **built** shamil hai; artifact source badle to
-  `build-client.mjs` + `sync-actions.mjs` dobara chalani hain.
+  `build-client-owner.mjs` / `build-client-app.mjs` + `sync-actions.mjs` dobara chalani hain.
 - Muse wala data (app.db) is deploy mein carry nahi hota — dono alag
   databases hain.

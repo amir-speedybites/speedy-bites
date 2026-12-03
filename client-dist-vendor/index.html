@@ -10,11 +10,16 @@
     />
     <!-- Install-as-app metadata: jab ye page phone ke browser mein khule to
          "Install app / Add to Home screen" ke liye naam, rang aur standalone
-         mode yahin se milta hai. Manifest aur service worker ASAL files hain
-         (public hosting par /manifest.webmanifest + /sw.js); in ka link
-         main.tsx runtime par lagata hai, kyunke Bun ka HTML bundler index.html
-         mein absolute asset links resolve nahi kar sakta. blob: URL manifest
-         Chrome mein installability ke liye nahi chalta. -->
+         mode yahin se milta hai. Manifest ASAL file hai (standalone deploy
+         par /vendor/manifest-vendor.webmanifest). STATIC link served
+         index.html mein zaroori hai — Chrome manifest ko page parse karte
+         waqt dhoondta hai; sirf main.tsx ki runtime injection mobile Chrome
+         par beforeinstallprompt se pehle nahi pahunchti thi (2026-12-03).
+         Is liye link YAHAN NAHI likha — Bun ka HTML bundler absolute link
+         ko file samajh kar build fail kar deta hai — tools/build-client-app.mjs
+         build ke baad client-dist-vendor/index.html mein static link
+         inject karta hai. main.tsx wali injection fallback hai. blob: URL
+         manifest Chrome mein installability ke liye nahi chalta. -->
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#1d4ed8" />
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#3b82f6" />
     <meta name="mobile-web-app-capable" content="yes" />
@@ -26,7 +31,8 @@
     <link rel="icon" href="data:," />
     <title>Speedy Bites — Vendor</title>
     
-  <link rel="stylesheet" crossorigin href="./assets/index-9bksjkgt.css"><script type="module" crossorigin src="./assets/index-9nknj35a.js"></script></head>
+  <link rel="stylesheet" crossorigin href="./assets/index-9bksjkgt.css"><script type="module" crossorigin src="./assets/index-gdccr75w.js"></script>  <link rel="manifest" href="/vendor/manifest-vendor.webmanifest" />
+  </head>
   <body>
     <div
       data-generated-space-root=""

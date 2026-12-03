@@ -32,12 +32,14 @@ import {
 } from "./owner-auth";
 
 const ROOT = import.meta.dir;
-const CLIENT_DIST = join(ROOT, "..", "client-dist");
-const PUBLIC_DIR = join(ROOT, "..", "public");
-// Split apps (2026-12-03): EK hi service, teen frontends — /customer,
-// /rider, /vendor. Har app ka apna client-dist-* + public-* hai (apna
-// manifest + SW, alag installable). Root (/) pehle wali full app hi hai
-// (Owner tab / admin console), bilkul pehle jaisi.
+// Split apps (2026-12-03): EK hi service, chaar frontends — /customer,
+// /rider, /vendor, /owner. Har app ka apna client-dist-* + public-* hai
+// (apna manifest + SW, alag installable). Root (/) sirf chooser page hai
+// (chooser.html) — koi app nahi, koi manifest/scope nahi.
+// SCOPE FIX (2026-12-03): pehle full app root / par thi (scope /) aur
+// Chrome usi installed app ke andar /customer waghera khol deta tha —
+// is liye full app ab /owner/ par hai (scope /owner/) aur chaaron scopes
+// disjoint hain: /customer/, /rider/, /vendor/, /owner/.
 const APP_DIRS: Record<string, { dist: string; publicDir: string }> = {
   customer: {
     dist: join(ROOT, "..", "client-dist-customer"),
@@ -50,6 +52,10 @@ const APP_DIRS: Record<string, { dist: string; publicDir: string }> = {
   vendor: {
     dist: join(ROOT, "..", "client-dist-vendor"),
     publicDir: join(ROOT, "..", "public-vendor"),
+  },
+  owner: {
+    dist: join(ROOT, "..", "client-dist-owner"),
+    publicDir: join(ROOT, "..", "public-owner"),
   },
 };
 const PORT = Number(process.env.PORT ?? 3000);
@@ -234,12 +240,12 @@ const server = Bun.serve({
     if (path === "/actions") {
       return handleActions(req);
     }
-    // Split-app actions: /customer/actions, /rider/actions, /vendor/actions
-    // — SDK client "./actions" ko document base ke hisaab se resolve karta
-    // hai, aur split app ka base /customer/ (trailing slash) hai, is liye
-    // us ki calls yahan aati hain, root /actions par nahi. Baghair is ke
-    // teenon split apps ka data load hi nahi hota (404).
-    if (/^\/(customer|rider|vendor)\/actions$/.test(path)) {
+    // Split-app actions: /customer/actions, /rider/actions, /vendor/actions,
+    // /owner/actions — SDK client "./actions" ko document base ke hisaab se
+    // resolve karta hai, aur split app ka base /<app>/ (trailing slash) hai,
+    // is liye us ki calls yahan aati hain, root /actions par nahi. Baghair
+    // is ke split apps ka data load hi nahi hota (404).
+    if (/^\/(customer|rider|vendor|owner)\/actions$/.test(path)) {
       return handleActions(req);
     }
     if (req.method !== "GET" && req.method !== "HEAD") {
@@ -253,16 +259,16 @@ const server = Bun.serve({
     // KHAALI safha). /customer/ par wahi "./assets/x.js" -> sahi
     // /customer/assets/x.js banta hai. Is liye canonical URL hamesha
     // trailing slash wali hai (manifest start_url/scope bhi yahi kehte hain).
-    const bareApp = /^\/(customer|rider|vendor)$/.exec(path);
+    const bareApp = /^\/(customer|rider|vendor|owner)$/.exec(path);
     if (bareApp) {
       return Response.redirect(`${url.origin}${path}/${url.search}`, 301);
     }
 
-    // Split-app routes: /customer, /rider, /vendor (aur un ke andar ki
+    // App routes: /customer, /rider, /vendor, /owner (aur un ke andar ki
     // paths). Har app pehle apne public-<app>/ se PWA files (manifest,
     // sw, icons) leta hai, phir apne client-dist-<app>/ se. SPA fallback
-    // usi app ka index.html hai — root app se kabhi mix nahi hota.
-    const appMatch = /^\/(customer|rider|vendor)(?:\/(.*))?$/.exec(path);
+    // usi app ka index.html hai — kisi doosri app se kabhi mix nahi hota.
+    const appMatch = /^\/(customer|rider|vendor|owner)(?:\/(.*))?$/.exec(path);
     if (appMatch) {
       const app = appMatch[1] as keyof typeof APP_DIRS;
       const rest = `/${appMatch[2] ?? ""}`;
@@ -296,29 +302,16 @@ const server = Bun.serve({
       return new Response("Not found", { status: 404 });
     }
 
-    // PWA + static files pehle public/ se, phir client build se.
-    const publicPath = safeJoin(PUBLIC_DIR, path);
-    if (publicPath) {
-      const res = await serveFile(publicPath);
+    // Root / sirf CHOOSER page hai (chooser.html) — koi app, koi manifest,
+    // koi scope nahi. Scope fix (2026-12-03): pehle full app yahin thi
+    // (scope /) aur Chrome usi ke andar baaqi apps khol deta tha; ab full
+    // app /owner/ par hai. Is liye root par koi PWA file (manifest/sw) ya
+    // app asset serve nahi hota — /manifest.webmanifest, /sw.js waghera 404.
+    if (path === "/" || path === "" || path === "/index.html") {
+      const res = await serveFile(join(ROOT, "..", "chooser.html"));
       if (res) return res;
-    }
-    if (path === "/" || path === "") {
-      const res = await serveFile(join(CLIENT_DIST, "index.html"));
-      if (res) return res;
-    } else {
-      const distPath = safeJoin(CLIENT_DIST, path);
-      if (distPath) {
-        const res = await serveFile(distPath);
-        if (res) return res;
-      }
-    }
-    // SPA fallback SIRF extension-less routes ke liye (neeche wali wajah
-    // split-app block mein likhi hai): extension wali missing file par 404.
-    if (/\.[a-z0-9]+$/i.test(path)) {
       return new Response("Not found", { status: 404 });
     }
-    const index = await serveFile(join(CLIENT_DIST, "index.html"));
-    if (index) return index;
     return new Response("Not found", { status: 404 });
   },
 });

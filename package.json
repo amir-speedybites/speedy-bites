@@ -9,7 +9,7 @@
   "name": "speedy-bites-standalone",
   "private": true,
   "scripts": {
-    "build-client": "bun tools/build-client.mjs",
+    "build-client": "bun tools/build-client-owner.mjs",
     "dev": "PG_LITE=1 OWNER_PIN=1234 bun run server/server.ts",
     "start": "bun run server/server.ts",
     "sync-actions": "bun tools/sync-actions.mjs"

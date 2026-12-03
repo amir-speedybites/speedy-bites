@@ -1,6 +1,6 @@
 // Build one Speedy Bites split-app client bundle for the standalone deploy.
 //
-// Same build as tools/build-client.mjs (same entrypoint, outdir layout,
+// Same build as tools/build-client-owner.mjs (same entrypoint, outdir layout,
 // minify, defines, tailwind plugin, asset-URL re-prefixing), but
 // parameterized by app slug so the three split apps can share it.
 //
@@ -64,6 +64,24 @@ for (const output of result.outputs) {
     }
   }
   if (changed) await Bun.write(output.path, text);
+}
+
+// PWA guarantee (2026-12-03): served index.html mein manifest ka STATIC
+// link hona chahiye. Chrome manifest ko page parse karte waqt dhoondta hai;
+// main.tsx ki runtime injection mobile Chrome par beforeinstallprompt se
+// pehle nahi pahunchti thi (user ke phone par Install button/menu kabhi
+// nahi aaya). Source index.html mein link hai, lekin agar Bun build use
+// strip/rewrite kar de to bhi yahan se dobara lag jaye — idempotent.
+const indexPath = join(OUTDIR, "index.html");
+let indexHtml = await Bun.file(indexPath).text();
+const manifestLink = `<link rel="manifest" href="/${app}/manifest-${app}.webmanifest" />`;
+if (!indexHtml.includes('rel="manifest"')) {
+  if (!indexHtml.includes("</head>")) throw new Error(`no </head> in ${indexPath}`);
+  indexHtml = indexHtml.replace("</head>", `  ${manifestLink}\n  </head>`);
+  await Bun.write(indexPath, indexHtml);
+  console.log(`  manifest link injected -> index.html`);
+} else {
+  console.log(`  manifest link already present in index.html`);
 }
 
 console.log(`client built (${app}) -> ${OUTDIR}`);

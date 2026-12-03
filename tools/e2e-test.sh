@@ -106,8 +106,11 @@ call "assignRider order8" assignRider '{"order_id":8,"rider_id":1}' '"ok":true' 
 call "riderOrders no-GPS lat null" riderOrders '{"phone":"03009876543"}' '"customer_lat":null'
 call "riderOrders unknown rider" riderOrders '{"phone":"03000000000"}' 'koi rider registration nahi'
 echo "== client bundle carries new UI strings =="
+# Full app (Order + Mera Order + Rider + Owner tabs) ab /owner/ par hai —
+# is liye UI strings owner bundle mein dhoondo (client-dist-owner), na ke
+# purani root client-dist/ mein (2026-12-03 scope fix).
 for s in "Maps par rasta dekho" "Customer tak rasta" "Meri location use karo" "google.com/maps/dir" "google.com/maps/search" "tel:" "Mere orders"; do
-  if grep -qF "$s" ~/workspace/goals/speedy-bites-hosting/deploy/client-dist/assets/*.js; then PASS=$((PASS+1)); echo "PASS  bundle contains '$s'";
+  if grep -qF "$s" ~/workspace/goals/speedy-bites-hosting/deploy/client-dist-owner/assets/*.js; then PASS=$((PASS+1)); echo "PASS  bundle contains '$s'";
   else FAIL=$((FAIL+1)); echo "FAIL  bundle missing '$s'"; fi
 done
 echo "== validation / errors =="
