@@ -1,8 +1,10 @@
 // Speedy Bites — standalone server (Render / local).
 //
 // Bun.serve par chalta hai:
-// - Static client (client-dist/) + PWA files (public/: manifest.webmanifest,
-//   sw.js, icons/) serve karta hai.
+// - Chaar split apps (client-dist-<app>/ + PWA files public-<app>/:
+//   manifest-<app>.webmanifest, sw-<app>.js, icons/) — /customer, /rider,
+//   /vendor, /owner — har app ka apna manifest + scope, disjoint.
+// - Root / sirf chooser page hai (chooser.html) — koi app nahi.
 // - POST /actions — Muse SDK client ke contract ke mutabiq:
 //   request {action, args, actionCallId} -> success {data} / error {error}.
 //   Request validation fail ho to 400 {error: "invalid args: [...]"}.
