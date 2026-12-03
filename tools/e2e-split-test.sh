@@ -63,6 +63,53 @@ get_check "GET /customer/sw" "/customer/sw-customer.js" "skipWaiting"
 get_check "GET /rider/sw" "/rider/sw-rider.js" "skipWaiting"
 get_check "GET /vendor/sw" "/vendor/sw-vendor.js" "skipWaiting"
 
+echo "== PWA: alag brand rang, icons, service worker (2026-12-03) =="
+# Har app ka apna rang: Customer hara, Rider narangi, Vendor neela.
+# Manifest theme_color teenon mein alag + served index.html ke light
+# theme-color meta se match; background_color bhi teenon mein alag.
+for spec in "customer:#16a34a" "rider:#ea580c" "vendor:#1d4ed8"; do
+  app="${spec%%:*}"; want="${spec##*:}"
+  man=$(curl -s "$BASE/$app/manifest-$app.webmanifest")
+  theme=$(echo "$man" | sed -n 's/.*"theme_color": *"\([^"]*\)".*/\1/p')
+  bg=$(echo "$man" | sed -n 's/.*"background_color": *"\([^"]*\)".*/\1/p')
+  if [ "$theme" = "$want" ]; then PASS=$((PASS+1)); echo "PASS  manifest $app theme_color $theme";
+  else FAIL=$((FAIL+1)); echo "FAIL  manifest $app theme_color '$theme' (expected $want)"; fi
+  html=$(curl -s "$BASE/$app/")
+  if echo "$html" | grep -qF "<meta name=\"theme-color\" media=\"(prefers-color-scheme: light)\" content=\"$want\""; then
+    PASS=$((PASS+1)); echo "PASS  index.html $app light theme-color meta $want"
+  else FAIL=$((FAIL+1)); echo "FAIL  index.html $app light theme-color meta is not $want"; fi
+  # Built CSS mein bhi wahi accent hona chahiye (rebuild ne theme uthaya ho).
+  cssfile=$(echo "$html" | grep -o '\./assets/[^"]*\.css' | head -1 | sed 's|^\./||')
+  css=$(curl -s "$BASE/$app/$cssfile")
+  if echo "$css" | grep -qF -- "--accent:$want"; then PASS=$((PASS+1)); echo "PASS  built CSS $app accent $want";
+  else FAIL=$((FAIL+1)); echo "FAIL  built CSS $app mein --accent:$want nahi mila"; fi
+  eval "THEME_$app=\"$theme\"; BG_$app=\"$bg\""
+  # Icons: serve hon + sahi dimensions (file(1) se).
+  for ispec in "icon-192.png:192 x 192" "icon-512.png:512 x 512" "icon-maskable-512.png:512 x 512"; do
+    f="${ispec%%:*}"; dim="${ispec##*:}"
+    curl -s -o /tmp/sb-icon-$app.png "$BASE/$app/icons/$f"
+    info=$(file -b /tmp/sb-icon-$app.png 2>/dev/null || echo "file(1) nahi mila")
+    if echo "$info" | grep -qF "PNG image data, $dim"; then PASS=$((PASS+1)); echo "PASS  icon $app/$f $dim";
+    else FAIL=$((FAIL+1)); echo "FAIL  icon $app/$f -> $info (expected PNG $dim)"; fi
+  done
+  # Icon ka background usi app ke rang ka ho (corner pixel == accent).
+  if command -v python3 >/dev/null 2>&1; then
+    corner=$(python3 -c "from PIL import Image; im=Image.open('/tmp/sb-icon-$app.png').convert('RGB'); print('#%02x%02x%02x' % im.getpixel((5,5)))" 2>/dev/null || echo "?")
+    if [ "$corner" = "$want" ]; then PASS=$((PASS+1)); echo "PASS  icon $app background $corner";
+    else FAIL=$((FAIL+1)); echo "FAIL  icon $app background '$corner' (expected $want)"; fi
+  else echo "INFO  python3 nahi mila — icon background colour check skipped"; fi
+  # SW sahi JS content-type ke saath serve ho.
+  ctype=$(curl -s -o /dev/null -w "%{http_code} %{content_type}" "$BASE/$app/sw-$app.js")
+  if echo "$ctype" | grep -q "^200 text/javascript"; then PASS=$((PASS+1)); echo "PASS  SW $app serve ($ctype)";
+  else FAIL=$((FAIL+1)); echo "FAIL  SW $app serve -> $ctype (expected 200 text/javascript)"; fi
+done
+if [ "$THEME_customer" != "$THEME_rider" ] && [ "$THEME_rider" != "$THEME_vendor" ] && [ "$THEME_customer" != "$THEME_vendor" ]; then
+  PASS=$((PASS+1)); echo "PASS  manifest theme_color teenon mein alag ($THEME_customer / $THEME_rider / $THEME_vendor)"
+else FAIL=$((FAIL+1)); echo "FAIL  manifest theme_color alag nahi: $THEME_customer / $THEME_rider / $THEME_vendor"; fi
+if [ "$BG_customer" != "$BG_rider" ] && [ "$BG_rider" != "$BG_vendor" ] && [ "$BG_customer" != "$BG_vendor" ]; then
+  PASS=$((PASS+1)); echo "PASS  manifest background_color teenon mein alag ($BG_customer / $BG_rider / $BG_vendor)"
+else FAIL=$((FAIL+1)); echo "FAIL  manifest background_color alag nahi: $BG_customer / $BG_rider / $BG_vendor"; fi
+
 echo "== browser-resolution regression (blank-page bug 2026-12-03) =="
 # Asal wajah: /customer (baghair trailing slash) par browser index.html ke
 # RELATIVE "./assets/x.js" ko /assets/x.js resolve karta hai — root bundle
