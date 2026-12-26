@@ -155,6 +155,8 @@ const restaurantShape = z.object({
   delivery_time_max: z.number(),
   discount_percent: z.number(),
   voucher_code: z.string(),
+  // Menu food photos (2026-12-27): banner photo data URL, "" = none.
+  photo_url: z.string(),
   lat: z.number().nullable(),
   lng: z.number().nullable(),
 });
@@ -170,7 +172,27 @@ const menuItemShape = z.object({
   // customisation option groups (khali = quick-add item).
   category: z.string(),
   options: z.array(itemOptionGroupShape),
+  // Menu food photos (2026-12-27): dish photo data URL, "" = none.
+  photo_url: z.string(),
 });
+
+// Menu food photos (2026-12-27): photo chhoti JPEG/PNG data URL hoti hai
+// (client 800px par compress karke bhejta hai). Empty = photo remove.
+// ~400k chars ≈ 300KB — is se bari photo DB/customer load dono ke liye buri.
+const PHOTO_MAX_CHARS = 400_000;
+function validatePhotoUrl(photoUrl: string): string {
+  if (!photoUrl) return "";
+  if (photoUrl.length > PHOTO_MAX_CHARS) {
+    throw new Error("Photo is too large. Please choose a smaller photo.");
+  }
+  if (
+    !photoUrl.startsWith("data:image/jpeg;base64,") &&
+    !photoUrl.startsWith("data:image/png;base64,")
+  ) {
+    throw new Error("Please choose a photo (JPG or PNG image).");
+  }
+  return photoUrl;
+}
 
 // Customer review — "What customers say" section.
 const reviewShape = z.object({
@@ -492,6 +514,7 @@ function toMenuItem(
     available: i.available === 1,
     category: i.category,
     options: parseItemOptions(i.optionsJson),
+    photo_url: i.photoUrl ?? "",
   };
 }
 
@@ -611,6 +634,7 @@ export const Actions = {
           delivery_time_max: r.deliveryTimeMax,
           discount_percent: r.discountPercent,
           voucher_code: r.voucherCode,
+          photo_url: r.photoUrl ?? "",
           lat: r.lat,
           lng: r.lng,
           items: items
@@ -1540,6 +1564,8 @@ export const Actions = {
       delivery_time_max: z.number().int().min(1).max(300).default(40),
       discount_percent: z.number().int().min(0).max(90).default(0),
       voucher_code: z.string().trim().max(30).default(""),
+      // Menu food photos (2026-12-27): optional banner photo data URL.
+      photo_url: z.string().default(""),
       lat: z.number().min(-90).max(90).optional(),
       lng: z.number().min(-180).max(180).optional(),
     }),
@@ -1579,6 +1605,7 @@ export const Actions = {
           deliveryTimeMax: args.delivery_time_max,
           discountPercent: args.discount_percent,
           voucherCode: args.voucher_code,
+          photoUrl: validatePhotoUrl(args.photo_url),
           lat: args.lat ?? null,
           lng: args.lng ?? null,
         })
@@ -1705,10 +1732,15 @@ export const Actions = {
       restaurant_id: z.number().int().positive(),
       pin: z.string().trim().min(4).max(10),
     }),
-    response: z.object({ items: z.array(menuItemShape) }),
+    response: z.object({
+      items: z.array(menuItemShape),
+      // Menu food photos (2026-12-27): vendor apni banner photo preview
+      // yahin se dekhta hai.
+      restaurant_photo_url: z.string(),
+    }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      await requireVendor(db, args.restaurant_id, args.pin);
+      const rest = await requireVendor(db, args.restaurant_id, args.pin);
       const rows = await db
         .select()
         .from(schema.menuItems)
@@ -1716,6 +1748,7 @@ export const Actions = {
         .orderBy(asc(schema.menuItems.id));
       return {
         items: rows.map((i) => toMenuItem(i)),
+        restaurant_photo_url: rest.photoUrl ?? "",
       };
     },
   }),
@@ -1732,6 +1765,8 @@ export const Actions = {
       // add karte waqt bhi diye ja sakte hain.
       category: z.string().trim().max(60).default(""),
       options: z.array(itemOptionGroupShape).max(10).default([]),
+      // Menu food photos (2026-12-27): optional dish photo data URL.
+      photo_url: z.string().default(""),
     }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
@@ -1747,6 +1782,7 @@ export const Actions = {
           available: 1,
           category: args.category,
           optionsJson: JSON.stringify(args.options),
+          photoUrl: validatePhotoUrl(args.photo_url),
         })
         .returning({ id: schema.menuItems.id });
       const row = inserted[0];
@@ -1815,6 +1851,51 @@ export const Actions = {
       await db
         .delete(schema.menuItems)
         .where(eq(schema.menuItems.id, args.item_id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  // Menu food photos (2026-12-27): vendor apni dish ki real photo lagata
+  // hai — gallery/camera se pick, client compress karke data URL bhejta
+  // hai. photo_url empty bhejne se photo remove ho jati hai.
+  vendorSetMenuItemPhoto: defineAction({
+    description: "Vendor sets or removes the photo of one of his dishes. Empty photo_url removes it.",
+    request: z.object({
+      restaurant_id: z.number().int().positive(),
+      pin: z.string().trim().min(4).max(10),
+      item_id: z.number().int().positive(),
+      photo_url: z.string().default(""),
+    }),
+    response: okResponse,
+    handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const db = ctx.db<typeof schema>();
+      await requireVendor(db, args.restaurant_id, args.pin);
+      await requireVendorItem(db, args.restaurant_id, args.item_id);
+      await db
+        .update(schema.menuItems)
+        .set({ photoUrl: validatePhotoUrl(args.photo_url) })
+        .where(eq(schema.menuItems.id, args.item_id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  vendorSetRestaurantPhoto: defineAction({
+    description: "Vendor sets or removes his restaurant banner photo. Empty photo_url removes it.",
+    request: z.object({
+      restaurant_id: z.number().int().positive(),
+      pin: z.string().trim().min(4).max(10),
+      photo_url: z.string().default(""),
+    }),
+    response: okResponse,
+    handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const db = ctx.db<typeof schema>();
+      await requireVendor(db, args.restaurant_id, args.pin);
+      await db
+        .update(schema.restaurants)
+        .set({ photoUrl: validatePhotoUrl(args.photo_url) })
+        .where(eq(schema.restaurants.id, args.restaurant_id));
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -1908,6 +1989,8 @@ export const Actions = {
       // Foodpanda-style CORE (2026-12-03): category + options.
       category: z.string().trim().max(60).default(""),
       options: z.array(itemOptionGroupShape).max(10).default([]),
+      // Menu food photos (2026-12-27): optional dish photo data URL.
+      photo_url: z.string().default(""),
     }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
@@ -1922,6 +2005,7 @@ export const Actions = {
           available: 1,
           category: args.category,
           optionsJson: JSON.stringify(args.options),
+          photoUrl: validatePhotoUrl(args.photo_url),
         })
         .returning({ id: schema.menuItems.id });
       const row = inserted[0];
@@ -1958,6 +2042,44 @@ export const Actions = {
       await db
         .delete(schema.menuItems)
         .where(eq(schema.menuItems.id, args.item_id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  // Menu food photos (2026-12-27): owner kisi bhi dish/restaurant ki
+  // photo laga ya hata sakta hai (empty photo_url = remove).
+  setMenuItemPhoto: defineAction({
+    description: "Owner sets or removes a dish photo. Empty photo_url removes it.",
+    request: z.object({
+      item_id: z.number().int().positive(),
+      photo_url: z.string().default(""),
+    }),
+    response: okResponse,
+    handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.menuItems)
+        .set({ photoUrl: validatePhotoUrl(args.photo_url) })
+        .where(eq(schema.menuItems.id, args.item_id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  setRestaurantPhoto: defineAction({
+    description: "Owner sets or removes a restaurant banner photo. Empty photo_url removes it.",
+    request: z.object({
+      restaurant_id: z.number().int().positive(),
+      photo_url: z.string().default(""),
+    }),
+    response: okResponse,
+    handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.restaurants)
+        .set({ photoUrl: validatePhotoUrl(args.photo_url) })
+        .where(eq(schema.restaurants.id, args.restaurant_id));
       ctx.invalidateQueries();
       return { ok: true };
     },

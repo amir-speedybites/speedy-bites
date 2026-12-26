@@ -60,6 +60,8 @@ export const restaurants = pgTable("restaurants", {
   deliveryTimeMax: integer("delivery_time_max").notNull().default(40),
   discountPercent: integer("discount_percent").notNull().default(0),
   voucherCode: text("voucher_code").notNull().default(""),
+  // Menu food photos (2026-12-27): restaurant banner photo data URL.
+  photoUrl: text("photo_url").notNull().default(""),
   lat: doublePrecision("lat"),
   lng: doublePrecision("lng"),
   createdAt: timestamp("created_at")
@@ -79,6 +81,8 @@ export const menuItems = pgTable("menu_items", {
   // [{name, price}]}].
   category: text("category").notNull().default(""),
   optionsJson: text("options_json").notNull().default("[]"),
+  // Menu food photos (2026-12-27): dish photo data URL (max ~300KB).
+  photoUrl: text("photo_url").notNull().default(""),
   createdAt: timestamp("created_at")
     .notNull()
     .$defaultFn(() => new Date()),

@@ -85,6 +85,10 @@ const OWNER_ONLY_ACTIONS = new Set([
   "addMenuItem",
   "setMenuItemAvailable",
   "deleteMenuItem",
+  // Menu food photos: owner photo actions sirf Owner (vendor apni
+  // photo vendorSetMenuItemPhoto + PIN se lagata hai).
+  "setMenuItemPhoto",
+  "setRestaurantPhoto",
   "setItemOptions",
   "setRiderStatus",
   "applyBusinessSettings",
@@ -177,7 +181,7 @@ async function handleActions(req: Request): Promise<Response> {
       return jsonResponse({ error: `invalid args: ${JSON.stringify(parsed.error?.issues ?? [])}` }, 400);
     }
     if (!isPinConfigured()) {
-      return jsonResponse({ error: "Owner PIN set nahi hai." }, 400);
+      return jsonResponse({ error: "Owner PIN is not set." }, 400);
     }
     const pin = (parsed.data as { pin: string }).pin;
     if (!checkPin(pin)) {
@@ -199,7 +203,7 @@ async function handleActions(req: Request): Promise<Response> {
   if (OWNER_ONLY_ACTIONS.has(action)) {
     const token = parseOwnerToken(req.headers.get("cookie"));
     if (!isOwnerToken(token)) {
-      return jsonResponse({ error: "Owner PIN zaroori hai." }, 403);
+      return jsonResponse({ error: "Owner PIN is required." }, 403);
     }
   }
 

@@ -173,6 +173,9 @@ const MIGRATION_STATEMENTS: string[] = [
     created_at TIMESTAMP NOT NULL DEFAULT NOW()
   )`,
   `CREATE INDEX IF NOT EXISTS rider_sessions_token_hash_idx ON rider_sessions (token_hash)`,
+  // Menu food photos (2026-12-27): dish + restaurant photo data URLs.
+  `ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS photo_url TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS photo_url TEXT NOT NULL DEFAULT ''`,
 ];
 
 async function migrate(db: AppDb): Promise<void> {
