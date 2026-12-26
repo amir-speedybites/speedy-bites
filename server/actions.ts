@@ -40,7 +40,7 @@ import * as schema from "./schema";
 
 // Part 2 — business constants.
 // Rider cash limit: pending cash Rs 5000 hote hi naye orders band.
-// Rider pay: har delivered order par fix Rs 100.
+// Rider pay: har delivered order you get fix Rs 100.
 // Online payment number: JazzCash / Easypaisa / SadaPay — teeno par aik hi number.
 export const RIDER_CASH_LIMIT = 5000;
 export const RIDER_PAY_PER_ORDER = 100;
@@ -52,7 +52,7 @@ export const PAYMENT_METHOD_LABELS: Record<string, string> = {
 };
 
 // Foodpanda-style CORE (2026-12-03) — fee breakdown.
-// Platform Fee: har order par flat Rs 20. VAT: 5% (discounted subtotal +
+// Platform Fee: har order you get flat Rs 20. VAT: 5% (discounted subtotal +
 // platform fee) par, nearest rupee. Delivery Fee: Rs 150 fixed (kabhi nahi
 // badla). Total = subtotal + platform_fee + vat + delivery_fee.
 // Client (customer App.tsx) mein yehi formula mirror hai — badlo to dono
@@ -60,7 +60,7 @@ export const PAYMENT_METHOD_LABELS: Record<string, string> = {
 export const PLATFORM_FEE = 20;
 export const VAT_RATE = 0.05;
 
-// Deal (% off) ke baad aik item ki qeemat — per-item round, taake dikhai
+// Deal (% off) ke baad aik item price — per-item round, taake dikhai
 // gayi qeemat aur cart ka hisaab bilkul milen.
 export function discountedPrice(price: number, discountPercent: number): number {
   if (!discountPercent) return price;
@@ -172,7 +172,7 @@ const menuItemShape = z.object({
   options: z.array(itemOptionGroupShape),
 });
 
-// Customer review — "Customers kya kehte hain" section.
+// Customer review — "What customers say" section.
 const reviewShape = z.object({
   id: z.number(),
   restaurant_id: z.number(),
@@ -195,7 +195,7 @@ const riderShape = z.object({
   delivered_count: z.number(),
   earnings: z.number(),
   blocked: z.boolean(),
-  // Rider login (2026-12-27): password laga hai ya nahi + aakhri login.
+  // Rider login (2026-12-27): password set ya nahi + aakhri login.
   has_password: z.boolean(),
   last_login_at: z.string().nullable(),
 });
@@ -217,7 +217,7 @@ const orderItemShape = z.object({
   qty: z.number(),
   // Foodpanda-style CORE (2026-12-03): customised line ka snapshot — deal
   // se pehle ki original unit price, chune hue options, special
-  // instructions, aur "item na mile to kya karein" pasand. Purane orders
+  // instructions, aur "if item is unavailable" pasand. Past orders
   // mein ye fields nahi hoti (optional, default se bhar jate hain).
   original_price: z.number().optional(),
   options: z
@@ -372,7 +372,7 @@ async function toRider(
 // ---- Rider login: mobile PIN (OTP) + rider ka apna password (2026-12-27) ----
 // PIN 6 hindse, hash mein save, 5 minute valid, 1 ghante mein max 3.
 // SMS gateway env (SMS_API_URL + SMS_API_KEY) set ho to PIN SMS se jata
-// hai; na ho to jhoota "SMS bhej diya" NAHI — PIN sirf Owner tab mein
+// hai; na ho to jhoota "SMS bhej diya" NAHI — PIN sirf Owner tab below.
 // dikhta hai (memory mein, DB mein sirf hash) aur rider ko saaf kaha
 // jata hai ke PIN owner se lein.
 const OTP_TTL_MS = 5 * 60 * 1000;
@@ -456,9 +456,9 @@ async function requireVendor(
     .where(eq(schema.restaurants.id, restaurantId))
     .limit(1);
   const rest = rows[0];
-  if (!rest) throw new Error("Restaurant nahi mila.");
+  if (!rest) throw new Error("Restaurant not found.");
   if (!rest.vendorPin || rest.vendorPin !== pin)
-    throw new Error("Vendor PIN ghalat hai. Owner se PIN lein.");
+    throw new Error("Wrong vendor PIN. Get the PIN from the owner.");
   return rest;
 }
 
@@ -475,9 +475,9 @@ async function requireVendorItem(
     .where(eq(schema.menuItems.id, itemId))
     .limit(1);
   const item = rows[0];
-  if (!item) throw new Error("Menu item nahi mila.");
+  if (!item) throw new Error("Menu item not found.");
   if (item.restaurantId !== restaurantId)
-    throw new Error("Ye dish aap ke restaurant ki nahi hai.");
+    throw new Error("This dish does not belong to your restaurant.");
 }
 
 function toMenuItem(
@@ -674,7 +674,7 @@ export const Actions = {
         .from(schema.restaurants)
         .where(eq(schema.restaurants.id, args.restaurant_id))
         .limit(1);
-      if (!restRows[0]) throw new Error("Restaurant nahi mila.");
+      if (!restRows[0]) throw new Error("Restaurant not found.");
       const inserted = await db
         .insert(schema.reviews)
         .values({
@@ -685,7 +685,7 @@ export const Actions = {
         })
         .returning({ id: schema.reviews.id });
       const row = inserted[0];
-      if (!row) throw new Error("Review save nahi ho saka.");
+      if (!row) throw new Error("Could not save review.");
       // Rating + count dobara compute karo (average, 1 decimal).
       const all = await db
         .select()
@@ -717,7 +717,7 @@ export const Actions = {
         .from(schema.menuItems)
         .where(eq(schema.menuItems.id, args.item_id))
         .limit(1);
-      if (!rows[0]) throw new Error("Menu item nahi mila.");
+      if (!rows[0]) throw new Error("Menu item not found.");
       await db
         .update(schema.menuItems)
         .set({ optionsJson: JSON.stringify(args.options) })
@@ -773,7 +773,7 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       if (args.payment_method === "online" && args.payment_txn_id.length < 3) {
         throw new Error(
-          "Online payment ke liye transaction ID likhein — JazzCash / Easypaisa / SadaPay par payment bhej kar us ki ID yahan daalein.",
+          "Enter the transaction ID for online payment — send payment via JazzCash / Easypaisa / SadaPay and enter its ID here.",
         );
       }
       const restRows = await db
@@ -782,8 +782,8 @@ export const Actions = {
         .where(eq(schema.restaurants.id, args.restaurant_id))
         .limit(1);
       const rest = restRows[0];
-      if (!rest) throw new Error("Restaurant nahi mila.");
-      if (rest.isOpen !== 1) throw new Error("Ye restaurant abhi band hai.");
+      if (!rest) throw new Error("Restaurant not found.");
+      if (rest.isOpen !== 1) throw new Error("This restaurant is closed right now.");
 
       const menuRows = await db
         .select()
@@ -796,7 +796,7 @@ export const Actions = {
       let subtotal = 0;
       for (const want of args.items) {
         const item = byId.get(want.menu_item_id);
-        if (!item) throw new Error("Menu item nahi mila.");
+        if (!item) throw new Error("Menu item not found.");
         if (item.available !== 1)
           throw new Error(`"${item.name}" abhi available nahi hai.`);
         // Options validate karo (group + choice item ke options mein hon)
@@ -808,7 +808,7 @@ export const Actions = {
           if (!pick) {
             if (g.required)
               throw new Error(
-                `"${item.name}" ke liye "${g.group}" chunna zaroori hai.`,
+                `"${item.name}" ke liye "${g.group}" must be selected.`,
               );
             continue;
           }
@@ -881,7 +881,7 @@ export const Actions = {
         })
         .returning({ id: schema.orders.id });
       const row = inserted[0];
-      if (!row) throw new Error("Order save nahi ho saka.");
+      if (!row) throw new Error("Could not save order.");
       ctx.invalidateQueries();
       return { order_id: row.id, total };
     },
@@ -937,7 +937,7 @@ export const Actions = {
         })
         .returning({ id: schema.riders.id });
       const row = inserted[0];
-      if (!row) throw new Error("Registration save nahi ho saki.");
+      if (!row) throw new Error("Could not save registration.");
       ctx.invalidateQueries();
       return { id: row.id, status: "pending" as const, existing: false };
     },
@@ -946,7 +946,7 @@ export const Actions = {
 
   requestRiderOtp: defineAction({
     description:
-      "Rider login PIN bhejta hai: SMS gateway set ho to SMS, warna PIN Owner tab mein dikhta hai. 5 minute valid, ghante mein max 3.",
+      "Rider login PIN bhejta hai: SMS gateway set ho to SMS, warna PIN Owner tab below. dikhta hai. 5 minute valid, ghante mein max 3.",
     request: z.object({ phone: z.string().trim().min(7).max(20) }),
     response: z.object({
       ok: z.literal(true),
@@ -959,7 +959,7 @@ export const Actions = {
       const rider = await findRiderByPhone(db, args.phone);
       if (!rider)
         throw new Error(
-          "Is number par koi rider registration nahi mili. Pehle neeche Rider banein form se registration karein.",
+          "No rider registration found for this number. Register first using the Become a Rider form below.",
         );
       const since = Date.now() - 60 * 60 * 1000;
       const recent = await db
@@ -967,7 +967,7 @@ export const Actions = {
         .from(schema.riderOtps)
         .where(eq(schema.riderOtps.riderId, rider.id));
       if (recent.filter((o: any) => o.createdAt.getTime() > since).length >= OTP_MAX_PER_HOUR)
-        throw new Error("Bohat zyada PIN mangay gaye hain. 1 ghante baad dobara try karein.");
+        throw new Error("Too many PIN requests. Try again after 1 hour.");
       // Purane unused PIN band karo — sirf naya chale ga.
       await db
         .update(schema.riderOtps)
@@ -1017,7 +1017,7 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const rider = await findRiderByPhone(db, args.phone);
-      if (!rider) throw new Error("Is number par koi rider registration nahi mili.");
+      if (!rider) throw new Error("No rider registration found for this number.");
       const rows = await db
         .select()
         .from(schema.riderOtps)
@@ -1025,18 +1025,18 @@ export const Actions = {
         .orderBy(desc(schema.riderOtps.id))
         .limit(1);
       const otp = rows[0];
-      if (!otp) throw new Error("PIN nahi mila. Pehle PIN bhejein wala button dabayein.");
+      if (!otp) throw new Error("PIN not found. Tap the Send PIN button first.");
       if (otp.expiresAt.getTime() < Date.now()) {
         pendingOtpPlain.delete(rider.id);
-        throw new Error("PIN ka waqt khatam ho gaya hai. Naya PIN mangayein.");
+        throw new Error("PIN expired. Request a new PIN.");
       }
-      if (otp.attempts >= 5) throw new Error("Bohat zyada ghalat PIN. Naya PIN mangayein.");
+      if (otp.attempts >= 5) throw new Error("Too many wrong PIN attempts. Request a new PIN.");
       if (otp.codeHash !== (await sha256(`${rider.id}:${args.code}`))) {
         await db
           .update(schema.riderOtps)
           .set({ attempts: otp.attempts + 1 })
           .where(eq(schema.riderOtps.id, otp.id));
-        throw new Error("PIN ghalat hai. Dobara check karke likhein.");
+        throw new Error("Wrong PIN. Check and enter again.");
       }
       await db.update(schema.riderOtps).set({ used: 1 }).where(eq(schema.riderOtps.id, otp.id));
       pendingOtpPlain.delete(rider.id);
@@ -1063,11 +1063,11 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const rider = await findRiderByPhone(db, args.phone);
-      if (!rider) throw new Error("Is number par koi rider registration nahi mili.");
+      if (!rider) throw new Error("No rider registration found for this number.");
       if (!rider.passwordHash)
-        throw new Error("Abhi password nahi laga. PIN se password lagayein wala tareeqa use karein.");
+        throw new Error("No password set yet. Use the PIN option to set your password.");
       if (!(await verifyPassword(args.password, rider.passwordHash)))
-        throw new Error("Password ghalat hai. Dobara likhein ya PIN se naya password lagayein.");
+        throw new Error("Wrong password. Try again or set a new password with PIN.");
       const token = await issueRiderSession(db, rider.id);
       const fresh = await findRiderByPhone(db, args.phone);
       ctx.invalidateQueries();
@@ -1088,13 +1088,13 @@ export const Actions = {
         .limit(1);
       const sess = rows[0];
       if (!sess || sess.expiresAt.getTime() < Date.now())
-        throw new Error("Login khatam ho gaya hai. Dobara login karein.");
+        throw new Error("Session expired. Please log in again.");
       const riders = await db
         .select()
         .from(schema.riders)
         .where(eq(schema.riders.id, sess.riderId))
         .limit(1);
-      if (!riders[0]) throw new Error("Rider nahi mila.");
+      if (!riders[0]) throw new Error("Rider not found.");
       return { rider: await toRider(db, riders[0]) };
     },
   }),
@@ -1272,9 +1272,9 @@ export const Actions = {
         .where(eq(schema.riders.id, args.rider_id))
         .limit(1);
       const rider = riderRows[0];
-      if (!rider) throw new Error("Rider nahi mila.");
+      if (!rider) throw new Error("Rider not found.");
       if (rider.status !== "approved")
-        throw new Error("Sirf approved rider ko order diya ja sakta hai.");
+        throw new Error("Only an approved rider can be assigned an order.");
       // Part 2 — cash limit: pending cash Rs 5000 hote hi naye orders band.
       const money = await riderMoney(db, rider.id);
       if (money.blocked)
@@ -1317,7 +1317,7 @@ export const Actions = {
       const rider = await findRiderByPhone(db, args.phone);
       if (!rider)
         throw new Error(
-          "Is number par koi rider registration nahi mili. Pehle Rider banein tab se register karein.",
+          "No rider registration found for this number. Register first from the Become a Rider tab.",
         );
       const money = await riderMoney(db, rider.id);
       const settles = await db
@@ -1348,7 +1348,7 @@ export const Actions = {
   // hain, taake wo restaurant tak rasta dekh sake.
   riderOrders: defineAction({
     description:
-      "Rider ko us ke assigned orders dikhata hai — har order par restaurant ka naam, exact address aur Google Maps link ke saath.",
+      "Rider ko us ke assigned orders dikhata hai — har order you get restaurant ka naam, exact address aur Google Maps link ke saath.",
     request: z.object({ phone: z.string().trim().min(7).max(20) }),
     response: z.object({ orders: z.array(orderShape) }),
     async handler(ctx, args) {
@@ -1356,7 +1356,7 @@ export const Actions = {
       const rider = await findRiderByPhone(db, args.phone);
       if (!rider)
         throw new Error(
-          "Is number par koi rider registration nahi mili. Pehle Rider banein tab se register karein.",
+          "No rider registration found for this number. Register first from the Become a Rider tab.",
         );
       const ords = await db
         .select()
@@ -1391,24 +1391,24 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const rider = await findRiderByPhone(db, args.phone);
-      if (!rider) throw new Error("Is number par rider registration nahi mili.");
+      if (!rider) throw new Error("No rider registration found for this number.");
       if (rider.status !== "approved")
-        throw new Error("Sirf approved rider order ka status badal sakta hai.");
+        throw new Error("Only an approved rider can change order status.");
       const rows = await db
         .select()
         .from(schema.orders)
         .where(eq(schema.orders.id, args.order_id))
         .limit(1);
       const order = rows[0];
-      if (!order) throw new Error("Order nahi mila.");
+      if (!order) throw new Error("Order not found.");
       if (order.riderId !== rider.id)
-        throw new Error("Ye order aap ko assign nahi hai.");
+        throw new Error("This order is not assigned to you.");
       if (args.status === "on_the_way" && order.status !== "ready")
         throw new Error(
-          "Order abhi tayyar (ready) nahi hai — restaurant ke tayyar karne ka intezar karein.",
+          "Order is not ready yet — wait for the restaurant to prepare it.",
         );
       if (args.status === "delivered" && order.status !== "on_the_way")
-        throw new Error("Pehle 'Order utha liya' dabayein, phir delivered karein.");
+        throw new Error("Tap 'Picked up' first, then mark delivered.");
       await db
         .update(schema.orders)
         .set({ status: args.status, updatedAt: new Date() })
@@ -1436,9 +1436,9 @@ export const Actions = {
         .where(eq(schema.riders.id, args.rider_id))
         .limit(1);
       const rider = rows[0];
-      if (!rider) throw new Error("Rider nahi mila.");
+      if (!rider) throw new Error("Rider not found.");
       if (rider.status !== "approved")
-        throw new Error("Sirf approved rider settlement bhej sakta hai.");
+        throw new Error("Only an approved rider can send a settlement.");
       const money = await riderMoney(db, rider.id);
       if (args.amount > money.pendingCash)
         throw new Error(
@@ -1456,7 +1456,7 @@ export const Actions = {
         })
         .returning({ id: schema.settlements.id });
       const row = inserted[0];
-      if (!row) throw new Error("Settlement save nahi ho saki.");
+      if (!row) throw new Error("Could not save settlement.");
       ctx.invalidateQueries();
       return { id: row.id };
     },
@@ -1502,9 +1502,9 @@ export const Actions = {
         .where(eq(schema.settlements.id, args.settlement_id))
         .limit(1);
       const s = rows[0];
-      if (!s) throw new Error("Settlement nahi mili.");
+      if (!s) throw new Error("Settlement not found.");
       if (s.status === "confirmed")
-        throw new Error("Ye settlement pehle hi confirm ho chuki hai.");
+        throw new Error("This settlement is already confirmed.");
       await db
         .update(schema.settlements)
         .set({ status: "confirmed", confirmedAt: new Date() })
@@ -1551,14 +1551,14 @@ export const Actions = {
         !/^https?:\/\//i.test(args.maps_url)
       ) {
         throw new Error(
-          "Google Maps link sahi nahi hai — link http:// ya https:// se shuru hona chahiye.",
+          "Google Maps link is not valid — it must start with http:// or https://.",
         );
       }
       if (args.vendor_pin && !/^\d{4,10}$/.test(args.vendor_pin)) {
-        throw new Error("Vendor PIN 4–10 digits ka hona chahiye.");
+        throw new Error("Vendor PIN must be 4–10 digits.");
       }
       if (args.delivery_time_max < args.delivery_time_min) {
-        throw new Error("Delivery time (max) min se kam nahi ho sakta.");
+        throw new Error("Delivery time (max) cannot be less than min.");
       }
       const inserted = await db
         .insert(schema.restaurants)
@@ -1584,7 +1584,7 @@ export const Actions = {
         })
         .returning({ id: schema.restaurants.id });
       const row = inserted[0];
-      if (!row) throw new Error("Restaurant save nahi ho saka.");
+      if (!row) throw new Error("Could not save restaurant.");
       ctx.invalidateQueries();
       return { id: row.id };
     },
@@ -1596,7 +1596,7 @@ export const Actions = {
   // kabhi response mein nahi aata, aur getCatalog bhi phone/PIN nahi deta.
   setVendorPin: defineAction({
     description:
-      "Owner kisi restaurant ka vendor PIN set ya badal deta hai (4–10 digits). Sirf Owner kar sakta hai.",
+      "Owner kisi restaurant vendor PIN set ya badal deta hai (4–10 digits). Sirf Owner kar sakta hai.",
     request: z.object({
       restaurant_id: z.number().int().positive(),
       pin: z.string().trim().min(4).max(10),
@@ -1605,7 +1605,7 @@ export const Actions = {
     handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
       const db = ctx.db<typeof schema>();
       if (!/^\d{4,10}$/.test(args.pin)) {
-        throw new Error("Vendor PIN 4–10 digits ka hona chahiye.");
+        throw new Error("Vendor PIN must be 4–10 digits.");
       }
       await db
         .update(schema.restaurants)
@@ -1638,10 +1638,10 @@ export const Actions = {
       const rest = rows[0];
       if (!rest)
         throw new Error(
-          "Is number par koi restaurant nahi mila. Owner se number check karwayein.",
+          "No restaurant found for this number. Ask the owner to check the number.",
         );
       if (!rest.vendorPin || rest.vendorPin !== args.pin)
-        throw new Error("Vendor PIN ghalat hai. Owner se PIN lein.");
+        throw new Error("Wrong vendor PIN. Get the PIN from the owner.");
       return { restaurant_id: rest.id, name: rest.name, area: rest.area };
     },
   }),
@@ -1687,9 +1687,9 @@ export const Actions = {
         .where(eq(schema.orders.id, args.order_id))
         .limit(1);
       const order = rows[0];
-      if (!order) throw new Error("Order nahi mila.");
+      if (!order) throw new Error("Order not found.");
       if (order.restaurantId !== args.restaurant_id)
-        throw new Error("Ye order aap ke restaurant ka nahi hai.");
+        throw new Error("This order does not belong to your restaurant.");
       await db
         .update(schema.orders)
         .set({ status: args.status, updatedAt: new Date() })
@@ -1750,7 +1750,7 @@ export const Actions = {
         })
         .returning({ id: schema.menuItems.id });
       const row = inserted[0];
-      if (!row) throw new Error("Item save nahi ho saka.");
+      if (!row) throw new Error("Could not save item.");
       ctx.invalidateQueries();
       return { id: row.id };
     },
@@ -1779,7 +1779,7 @@ export const Actions = {
   }),
 
   vendorSetMenuItemPrice: defineAction({
-    description: "Vendor apni dish ki qeemat badalta hai.",
+    description: "Vendor apni dish price badalta hai.",
     request: z.object({
       restaurant_id: z.number().int().positive(),
       pin: z.string().trim().min(4).max(10),
@@ -1925,7 +1925,7 @@ export const Actions = {
         })
         .returning({ id: schema.menuItems.id });
       const row = inserted[0];
-      if (!row) throw new Error("Item save nahi ho saka.");
+      if (!row) throw new Error("Could not save item.");
       ctx.invalidateQueries();
       return { id: row.id };
     },
@@ -2009,7 +2009,7 @@ export const Actions = {
       } catch {
         pin = "";
       }
-      if (!pin) throw new Error("Owner PIN set nahi hai.");
+      if (!pin) throw new Error("Owner PIN is not set.");
       return { ok: args.pin === pin };
     },
   }),
