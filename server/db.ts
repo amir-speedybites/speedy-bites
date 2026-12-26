@@ -152,6 +152,27 @@ const MIGRATION_STATEMENTS: string[] = [
   `ALTER TABLE orders ADD COLUMN IF NOT EXISTS vat INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE orders ADD COLUMN IF NOT EXISTS discount_amount INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE orders ADD COLUMN IF NOT EXISTS cutlery INTEGER NOT NULL DEFAULT 1`,
+  // Rider login (2026-12-27): mobile PIN + rider ka apna password.
+  `ALTER TABLE riders ADD COLUMN IF NOT EXISTS password_hash TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE riders ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMP`,
+  `CREATE TABLE IF NOT EXISTS rider_otps (
+    id SERIAL PRIMARY KEY,
+    rider_id INTEGER NOT NULL,
+    code_hash TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    used INTEGER NOT NULL DEFAULT 0,
+    expires_at TIMESTAMP NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE INDEX IF NOT EXISTS rider_otps_rider_id_idx ON rider_otps (rider_id)`,
+  `CREATE TABLE IF NOT EXISTS rider_sessions (
+    id SERIAL PRIMARY KEY,
+    rider_id INTEGER NOT NULL,
+    token_hash TEXT NOT NULL,
+    expires_at TIMESTAMP NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE INDEX IF NOT EXISTS rider_sessions_token_hash_idx ON rider_sessions (token_hash)`,
 ];
 
 async function migrate(db: AppDb): Promise<void> {

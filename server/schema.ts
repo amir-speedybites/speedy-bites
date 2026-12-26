@@ -105,6 +105,8 @@ export const riders = pgTable("riders", {
   vehicle: text("vehicle").notNull().default("Bike"),
   area: text("area").notNull().default(""),
   status: riderStatusEnum("status").notNull().default("pending"),
+  passwordHash: text("password_hash").notNull().default(""),
+  lastLoginAt: timestamp("last_login_at"),
   createdAt: timestamp("created_at")
     .notNull()
     .$defaultFn(() => new Date()),
@@ -161,4 +163,22 @@ export const settlements = pgTable("settlements", {
     .notNull()
     .$defaultFn(() => new Date()),
   confirmedAt: timestamp("confirmed_at"),
+});
+
+export const riderOtps = pgTable("rider_otps", {
+  id: serial("id").primaryKey(),
+  riderId: integer("rider_id").notNull(),
+  codeHash: text("code_hash").notNull(),
+  attempts: integer("attempts").notNull().default(0),
+  used: integer("used").notNull().default(0),
+  expiresAt: timestamp("expires_at").notNull(),
+  createdAt: timestamp("created_at").notNull().$defaultFn(() => new Date()),
+});
+
+export const riderSessions = pgTable("rider_sessions", {
+  id: serial("id").primaryKey(),
+  riderId: integer("rider_id").notNull(),
+  tokenHash: text("token_hash").notNull(),
+  expiresAt: timestamp("expires_at").notNull(),
+  createdAt: timestamp("created_at").notNull().$defaultFn(() => new Date()),
 });

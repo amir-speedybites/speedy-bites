@@ -94,6 +94,9 @@ const OWNER_ONLY_ACTIONS = new Set([
   "confirmSettlement",
   // Vendor PIN sirf Owner set kar sakta hai (vendor khud nahi).
   "setVendorPin",
+  // Rider login PIN codes + password reset sirf Owner.
+  "ownerRiderLogins",
+  "resetRiderPassword",
 ]);
 
 type ActionDef = {

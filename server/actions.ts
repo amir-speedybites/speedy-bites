@@ -195,6 +195,9 @@ const riderShape = z.object({
   delivered_count: z.number(),
   earnings: z.number(),
   blocked: z.boolean(),
+  // Rider login (2026-12-27): password laga hai ya nahi + aakhri login.
+  has_password: z.boolean(),
+  last_login_at: z.string().nullable(),
 });
 
 const settlementShape = z.object({
@@ -360,7 +363,82 @@ async function toRider(
     delivered_count: money.deliveredCount,
     earnings: money.earnings,
     blocked: money.blocked,
+    has_password: Boolean(row.passwordHash),
+    last_login_at: row.lastLoginAt ? row.lastLoginAt.toISOString() : null,
   };
+}
+
+
+// ---- Rider login: mobile PIN (OTP) + rider ka apna password (2026-12-27) ----
+// PIN 6 hindse, hash mein save, 5 minute valid, 1 ghante mein max 3.
+// SMS gateway env (SMS_API_URL + SMS_API_KEY) set ho to PIN SMS se jata
+// hai; na ho to jhoota "SMS bhej diya" NAHI — PIN sirf Owner tab mein
+// dikhta hai (memory mein, DB mein sirf hash) aur rider ko saaf kaha
+// jata hai ke PIN owner se lein.
+const OTP_TTL_MS = 5 * 60 * 1000;
+const OTP_MAX_PER_HOUR = 3;
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const pendingOtpPlain = new Map();
+
+// WebCrypto (node:crypto import client macro ko torta hai).
+function hex(bytes: Uint8Array): string {
+  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+async function sha256(s: string): Promise<string> {
+  return hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s))));
+}
+async function hashPassword(pw: string): Promise<string> {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt, iterations: 100000, hash: "SHA-256" }, key, 256);
+  return `pbkdf2:${hex(salt)}:${hex(new Uint8Array(bits))}`;
+}
+async function verifyPassword(pw: string, stored: string): Promise<boolean> {
+  const parts = (stored || "").split(":");
+  if (parts.length !== 3 || parts[0] !== "pbkdf2") return false;
+  const salt = Uint8Array.from((parts[1] as string).match(/../g) ?? [], (h) => parseInt(h, 16));
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt, iterations: 100000, hash: "SHA-256" }, key, 256);
+  return hex(new Uint8Array(bits)) === parts[2];
+}
+function smsConfigured(): boolean {
+  return Boolean(process.env.SMS_API_URL && process.env.SMS_API_KEY);
+}
+async function sendSms(phone: string, message: string): Promise<boolean> {
+  if (!smsConfigured()) return false;
+  try {
+    const res = await fetch(process.env.SMS_API_URL as string, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${process.env.SMS_API_KEY}`,
+      },
+      body: JSON.stringify({
+        to: phone.startsWith("0") ? `92${phone.slice(1)}` : phone,
+        message,
+        sender: process.env.SMS_SENDER || "SpeedyBites",
+      }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function issueRiderSession(db: any, riderId: number): Promise<string> {
+  const token = hex(crypto.getRandomValues(new Uint8Array(32)));
+  await db.insert(schema.riderSessions).values({
+    riderId,
+    tokenHash: await sha256(token),
+    expiresAt: new Date(Date.now() + SESSION_TTL_MS),
+  });
+  await db
+    .update(schema.riders)
+    .set({ lastLoginAt: new Date() })
+    .where(eq(schema.riders.id, riderId));
+  return token;
 }
 
 // Vendor app (2026-12-03): har vendor call se pehle PIN verify hota hai —
@@ -862,6 +940,227 @@ export const Actions = {
       if (!row) throw new Error("Registration save nahi ho saki.");
       ctx.invalidateQueries();
       return { id: row.id, status: "pending" as const, existing: false };
+    },
+  }),
+
+
+  requestRiderOtp: defineAction({
+    description:
+      "Rider login PIN bhejta hai: SMS gateway set ho to SMS, warna PIN Owner tab mein dikhta hai. 5 minute valid, ghante mein max 3.",
+    request: z.object({ phone: z.string().trim().min(7).max(20) }),
+    response: z.object({
+      ok: z.literal(true),
+      sms_sent: z.boolean(),
+      expires_in_seconds: z.number(),
+      has_password: z.boolean(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rider = await findRiderByPhone(db, args.phone);
+      if (!rider)
+        throw new Error(
+          "Is number par koi rider registration nahi mili. Pehle neeche Rider banein form se registration karein.",
+        );
+      const since = Date.now() - 60 * 60 * 1000;
+      const recent = await db
+        .select()
+        .from(schema.riderOtps)
+        .where(eq(schema.riderOtps.riderId, rider.id));
+      if (recent.filter((o: any) => o.createdAt.getTime() > since).length >= OTP_MAX_PER_HOUR)
+        throw new Error("Bohat zyada PIN mangay gaye hain. 1 ghante baad dobara try karein.");
+      // Purane unused PIN band karo — sirf naya chale ga.
+      await db
+        .update(schema.riderOtps)
+        .set({ used: 1 })
+        .where(and(eq(schema.riderOtps.riderId, rider.id), eq(schema.riderOtps.used, 0)));
+      const code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] as number) % 900000);
+      await db.insert(schema.riderOtps).values({
+        riderId: rider.id,
+        codeHash: await sha256(`${rider.id}:${code}`),
+        attempts: 0,
+        used: 0,
+        expiresAt: new Date(Date.now() + OTP_TTL_MS),
+      });
+      const smsSent = await sendSms(
+        normalizePhone(rider.phone),
+        `Speedy Bites Rider login PIN: ${code} (5 minute valid hai)`,
+      );
+      if (!smsSent) {
+        pendingOtpPlain.set(rider.id, {
+          code,
+          phone: rider.phone,
+          name: rider.name,
+          expiresAt: Date.now() + OTP_TTL_MS,
+        });
+      } else {
+        pendingOtpPlain.delete(rider.id);
+      }
+      ctx.invalidateQueries();
+      return {
+        ok: true as const,
+        sms_sent: smsSent,
+        expires_in_seconds: OTP_TTL_MS / 1000,
+        has_password: Boolean(rider.passwordHash),
+      };
+    },
+  }),
+
+  verifyRiderOtpSetPassword: defineAction({
+    description:
+      "PIN check karke rider ka apna password lagata hai aur login kar deta hai. Forgot password bhi isi se hota hai.",
+    request: z.object({
+      phone: z.string().trim().min(7).max(20),
+      code: z.string().trim().min(6).max(6),
+      password: z.string().min(6).max(72),
+    }),
+    response: z.object({ token: z.string(), rider: riderShape }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rider = await findRiderByPhone(db, args.phone);
+      if (!rider) throw new Error("Is number par koi rider registration nahi mili.");
+      const rows = await db
+        .select()
+        .from(schema.riderOtps)
+        .where(and(eq(schema.riderOtps.riderId, rider.id), eq(schema.riderOtps.used, 0)))
+        .orderBy(desc(schema.riderOtps.id))
+        .limit(1);
+      const otp = rows[0];
+      if (!otp) throw new Error("PIN nahi mila. Pehle PIN bhejein wala button dabayein.");
+      if (otp.expiresAt.getTime() < Date.now()) {
+        pendingOtpPlain.delete(rider.id);
+        throw new Error("PIN ka waqt khatam ho gaya hai. Naya PIN mangayein.");
+      }
+      if (otp.attempts >= 5) throw new Error("Bohat zyada ghalat PIN. Naya PIN mangayein.");
+      if (otp.codeHash !== (await sha256(`${rider.id}:${args.code}`))) {
+        await db
+          .update(schema.riderOtps)
+          .set({ attempts: otp.attempts + 1 })
+          .where(eq(schema.riderOtps.id, otp.id));
+        throw new Error("PIN ghalat hai. Dobara check karke likhein.");
+      }
+      await db.update(schema.riderOtps).set({ used: 1 }).where(eq(schema.riderOtps.id, otp.id));
+      pendingOtpPlain.delete(rider.id);
+      await db
+        .update(schema.riders)
+        .set({ passwordHash: await hashPassword(args.password) })
+        .where(eq(schema.riders.id, rider.id));
+      // Password badla to purani sessions band.
+      await db.delete(schema.riderSessions).where(eq(schema.riderSessions.riderId, rider.id));
+      const token = await issueRiderSession(db, rider.id);
+      const fresh = await findRiderByPhone(db, args.phone);
+      ctx.invalidateQueries();
+      return { token, rider: await toRider(db, fresh) };
+    },
+  }),
+
+  riderLogin: defineAction({
+    description: "Rider mobile number + apne password se login karta hai.",
+    request: z.object({
+      phone: z.string().trim().min(7).max(20),
+      password: z.string().min(1).max(72),
+    }),
+    response: z.object({ token: z.string(), rider: riderShape }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rider = await findRiderByPhone(db, args.phone);
+      if (!rider) throw new Error("Is number par koi rider registration nahi mili.");
+      if (!rider.passwordHash)
+        throw new Error("Abhi password nahi laga. PIN se password lagayein wala tareeqa use karein.");
+      if (!(await verifyPassword(args.password, rider.passwordHash)))
+        throw new Error("Password ghalat hai. Dobara likhein ya PIN se naya password lagayein.");
+      const token = await issueRiderSession(db, rider.id);
+      const fresh = await findRiderByPhone(db, args.phone);
+      ctx.invalidateQueries();
+      return { token, rider: await toRider(db, fresh) };
+    },
+  }),
+
+  riderSession: defineAction({
+    description: "Saved login token se rider ki pehchan check karta hai.",
+    request: z.object({ token: z.string().min(10).max(200) }),
+    response: z.object({ rider: riderShape }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.riderSessions)
+        .where(eq(schema.riderSessions.tokenHash, await sha256(args.token)))
+        .limit(1);
+      const sess = rows[0];
+      if (!sess || sess.expiresAt.getTime() < Date.now())
+        throw new Error("Login khatam ho gaya hai. Dobara login karein.");
+      const riders = await db
+        .select()
+        .from(schema.riders)
+        .where(eq(schema.riders.id, sess.riderId))
+        .limit(1);
+      if (!riders[0]) throw new Error("Rider nahi mila.");
+      return { rider: await toRider(db, riders[0]) };
+    },
+  }),
+
+  riderLogout: defineAction({
+    description: "Rider logout — session band.",
+    request: z.object({ token: z.string().min(10).max(200) }),
+    response: okResponse,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await db
+        .delete(schema.riderSessions)
+        .where(eq(schema.riderSessions.tokenHash, await sha256(args.token)));
+      return { ok: true as const };
+    },
+  }),
+
+  ownerRiderLogins: defineAction({
+    description:
+      "Owner ke liye: pending rider login PIN codes (sirf jab SMS gateway set nahi) taake owner rider ko PIN bata sake.",
+    request: z.object({}),
+    response: z.object({
+      sms_configured: z.boolean(),
+      pending: z.array(
+        z.object({
+          rider_id: z.number(),
+          name: z.string(),
+          phone: z.string(),
+          code: z.string(),
+          expires_at: z.string(),
+        }),
+      ),
+    }),
+    async handler() {
+      const now = Date.now();
+      const pending = [...pendingOtpPlain.entries()]
+        .filter(([, v]) => v.expiresAt > now)
+        .map(([rider_id, v]) => ({
+          rider_id,
+          name: v.name,
+          phone: v.phone,
+          code: v.code,
+          expires_at: new Date(v.expiresAt).toISOString(),
+        }));
+      return { sms_configured: smsConfigured(), pending };
+    },
+  }),
+
+  resetRiderPassword: defineAction({
+    description: "Owner rider ka password reset karta hai — rider PIN se naya password lagaye ga.",
+    request: z.object({ rider_id: z.number().int().positive() }),
+    response: okResponse,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.riders)
+        .set({ passwordHash: "" })
+        .where(eq(schema.riders.id, args.rider_id));
+      await db.delete(schema.riderSessions).where(eq(schema.riderSessions.riderId, args.rider_id));
+      await db
+        .update(schema.riderOtps)
+        .set({ used: 1 })
+        .where(eq(schema.riderOtps.riderId, args.rider_id));
+      pendingOtpPlain.delete(args.rider_id);
+      ctx.invalidateQueries();
+      return { ok: true as const };
     },
   }),
 
