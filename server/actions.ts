@@ -265,6 +265,9 @@ const orderShape = z.object({
   payment_method: z.enum(["cod", "online"]),
   payment_txn_id: z.string(),
   created_at: z.string(),
+  // Tracking (2026-12-22): aakhri status change ka waqt — customer/rider
+  // ko "aakhri update" dikhane ke liye.
+  updated_at: z.string().default(""),
 });
 
 type OrderRow = typeof schema.orders.$inferSelect;
@@ -323,6 +326,20 @@ async function riderMoney(
     earnings: deliveredCount * RIDER_PAY_PER_ORDER,
     blocked: pendingCash >= RIDER_CASH_LIMIT,
   };
+}
+
+// Phone normalize: 0303-4351355, +92 303 4351355 aur 03034351355 aik hi
+// number hain — registration dhoondhte waqt format ka farq na pare.
+function normalizePhone(raw: string): string {
+  let d = raw.replace(/\D/g, "");
+  if (d.startsWith("92") && d.length > 10) d = "0" + d.slice(2);
+  return d;
+}
+
+async function findRiderByPhone(db: any, phone: string) {
+  const want = normalizePhone(phone);
+  const rows = await db.select().from(schema.riders);
+  return rows.find((r: any) => normalizePhone(r.phone) === want);
 }
 
 async function toRider(
@@ -464,6 +481,7 @@ function toOrder(row: OrderRow): z.infer<typeof orderShape> {
     payment_method: row.paymentMethod,
     payment_txn_id: row.paymentTxnId,
     created_at: row.createdAt.toISOString(),
+    updated_at: row.updatedAt.toISOString(),
   };
 }
 
@@ -817,24 +835,24 @@ export const Actions = {
       vehicle: z.string().trim().min(1).max(40).default("Bike"),
       area: z.string().trim().max(80).default(""),
     }),
-    response: z.object({ id: z.number() }),
+    response: z.object({
+      id: z.number(),
+      status: z.enum(["pending", "approved", "rejected"]),
+      existing: z.boolean(),
+    }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      const existing = await db
-        .select()
-        .from(schema.riders)
-        .where(eq(schema.riders.phone, args.phone))
-        .limit(1);
-      if (existing[0]) {
-        throw new Error(
-          "Is number se pehle hi registration ho chuki hai. Owner se rabta karein.",
-        );
+      // Isi number se pehle registration hai to duplicate mat banao —
+      // wahi purani registration wapas do taake rider app usay pehchan le.
+      const existing = await findRiderByPhone(db, args.phone);
+      if (existing) {
+        return { id: existing.id, status: existing.status, existing: true };
       }
       const inserted = await db
         .insert(schema.riders)
         .values({
           name: args.name,
-          phone: args.phone,
+          phone: normalizePhone(args.phone),
           vehicle: args.vehicle,
           area: args.area,
           status: "pending",
@@ -843,7 +861,7 @@ export const Actions = {
       const row = inserted[0];
       if (!row) throw new Error("Registration save nahi ho saki.");
       ctx.invalidateQueries();
-      return { id: row.id };
+      return { id: row.id, status: "pending" as const, existing: false };
     },
   }),
 
@@ -997,12 +1015,7 @@ export const Actions = {
     }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      const rows = await db
-        .select()
-        .from(schema.riders)
-        .where(eq(schema.riders.phone, args.phone))
-        .limit(1);
-      const rider = rows[0];
+      const rider = await findRiderByPhone(db, args.phone);
       if (!rider)
         throw new Error(
           "Is number par koi rider registration nahi mili. Pehle Rider banein tab se register karein.",
@@ -1041,12 +1054,7 @@ export const Actions = {
     response: z.object({ orders: z.array(orderShape) }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      const rows = await db
-        .select()
-        .from(schema.riders)
-        .where(eq(schema.riders.phone, args.phone))
-        .limit(1);
-      const rider = rows[0];
+      const rider = await findRiderByPhone(db, args.phone);
       if (!rider)
         throw new Error(
           "Is number par koi rider registration nahi mili. Pehle Rider banein tab se register karein.",
@@ -1069,6 +1077,45 @@ export const Actions = {
           };
         }),
       };
+    },
+  }),
+
+  riderSetOrderStatus: defineAction({
+    description:
+      "Rider apne assigned order ka status ek tap se badalta hai — order utha liya (on_the_way) ya pohanch gaya (delivered). Sirf wahi rider jis ko order assign hai.",
+    request: z.object({
+      phone: z.string().trim().min(7).max(20),
+      order_id: z.number().int().positive(),
+      status: z.enum(["on_the_way", "delivered"]),
+    }),
+    response: okResponse,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rider = await findRiderByPhone(db, args.phone);
+      if (!rider) throw new Error("Is number par rider registration nahi mili.");
+      if (rider.status !== "approved")
+        throw new Error("Sirf approved rider order ka status badal sakta hai.");
+      const rows = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.id, args.order_id))
+        .limit(1);
+      const order = rows[0];
+      if (!order) throw new Error("Order nahi mila.");
+      if (order.riderId !== rider.id)
+        throw new Error("Ye order aap ko assign nahi hai.");
+      if (args.status === "on_the_way" && order.status !== "ready")
+        throw new Error(
+          "Order abhi tayyar (ready) nahi hai — restaurant ke tayyar karne ka intezar karein.",
+        );
+      if (args.status === "delivered" && order.status !== "on_the_way")
+        throw new Error("Pehle 'Order utha liya' dabayein, phir delivered karein.");
+      await db
+        .update(schema.orders)
+        .set({ status: args.status, updatedAt: new Date() })
+        .where(eq(schema.orders.id, args.order_id));
+      ctx.invalidateQueries();
+      return { ok: true };
     },
   }),
 
