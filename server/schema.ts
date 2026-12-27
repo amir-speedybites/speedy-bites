@@ -143,6 +143,13 @@ export const orders = pgTable("orders", {
   status: orderStatusEnum("status").notNull().default("new"),
   riderId: integer("rider_id"),
   riderName: text("rider_name").notNull().default(""),
+  // Rider accept/pickup tracking (2026-12-28) — nullable, purane orders null.
+  riderAcceptedAt: timestamp("rider_accepted_at"),
+  riderPickedUpAt: timestamp("rider_picked_up_at"),
+  riderDeliveredAt: timestamp("rider_delivered_at"),
+  vendorAcceptedAt: timestamp("vendor_accepted_at"),
+  vendorPreparingAt: timestamp("vendor_preparing_at"),
+  vendorReadyAt: timestamp("vendor_ready_at"),
   // Part 2 — customer payment: "cod" (default) ya "online" (manual transfer).
   paymentMethod: paymentMethodEnum("payment_method").notNull().default("cod"),
   paymentTxnId: text("payment_txn_id").notNull().default(""),

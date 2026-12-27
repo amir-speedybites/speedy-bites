@@ -287,6 +287,14 @@ const orderShape = z.object({
   ]),
   rider_id: z.number().nullable(),
   rider_name: z.string(),
+  // Rider accept/pickup tracking (2026-12-28): null = ye step abhi nahi
+  // hua (ya purana order hai jis mein record nahi tha).
+  rider_accepted_at: z.string().nullable().default(null),
+  rider_picked_up_at: z.string().nullable().default(null),
+  rider_delivered_at: z.string().nullable().default(null),
+  vendor_accepted_at: z.string().nullable().default(null),
+  vendor_preparing_at: z.string().nullable().default(null),
+  vendor_ready_at: z.string().nullable().default(null),
   payment_method: z.enum(["cod", "online"]),
   payment_txn_id: z.string(),
   created_at: z.string(),
@@ -351,6 +359,49 @@ async function riderMoney(
     earnings: deliveredCount * RIDER_PAY_PER_ORDER,
     blocked: pendingCash >= RIDER_CASH_LIMIT,
   };
+}
+
+
+// Auto-assign (2026-12-28, Aamir ki shikayat: customer order Rider app
+// mein nazar hi nahi aata tha kyunke assign sirf Owner haath se karta tha
+// aur riderOrders sirf assigned orders dikhata tha). Order place hotay
+// hi sab se kam active orders walay approved, cash-limit se blocked-na
+// rider ko assign kar do; area match ko pehle rakho. Koi rider na mile
+// to order unassigned rehta hai aur riderOrders use har approved rider
+// ko dikhata hai (fallback), taake order kahin phanse nahi.
+async function pickAutoRider(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  db: any,
+  area: string,
+): Promise<{ id: number; name: string } | null> {
+  const riders = await db
+    .select()
+    .from(schema.riders)
+    .where(eq(schema.riders.status, "approved"));
+  const candidates: { id: number; name: string; areaMatch: boolean; active: number }[] = [];
+  for (const r of riders) {
+    const money = await riderMoney(db, r.id);
+    if (money.blocked) continue;
+    const mine = await db
+      .select()
+      .from(schema.orders)
+      .where(eq(schema.orders.riderId, r.id));
+    const active = mine.filter((o: any) =>
+      ["new", "accepted", "preparing", "ready", "on_the_way"].includes(o.status),
+    ).length;
+    candidates.push({
+      id: r.id,
+      name: r.name,
+      areaMatch: !!area && (r.area || "").toLowerCase() === area.toLowerCase(),
+      active,
+    });
+  }
+  candidates.sort(
+    (a, b) =>
+      Number(b.areaMatch) - Number(a.areaMatch) || a.active - b.active || a.id - b.id,
+  );
+  const best = candidates[0];
+  return best ? { id: best.id, name: best.name } : null;
 }
 
 // Phone normalize: 0303-4351355, +92 303 4351355 aur 03034351355 aik hi
@@ -579,6 +630,12 @@ function toOrder(row: OrderRow): z.infer<typeof orderShape> {
     status: row.status,
     rider_id: row.riderId,
     rider_name: row.riderName,
+    rider_accepted_at: row.riderAcceptedAt ? row.riderAcceptedAt.toISOString() : null,
+    rider_picked_up_at: row.riderPickedUpAt ? row.riderPickedUpAt.toISOString() : null,
+    rider_delivered_at: row.riderDeliveredAt ? row.riderDeliveredAt.toISOString() : null,
+    vendor_accepted_at: row.vendorAcceptedAt ? row.vendorAcceptedAt.toISOString() : null,
+    vendor_preparing_at: row.vendorPreparingAt ? row.vendorPreparingAt.toISOString() : null,
+    vendor_ready_at: row.vendorReadyAt ? row.vendorReadyAt.toISOString() : null,
     payment_method: row.paymentMethod,
     payment_txn_id: row.paymentTxnId,
     created_at: row.createdAt.toISOString(),
@@ -877,6 +934,15 @@ export const Actions = {
         rest.deliveryFee,
       );
       const now = new Date();
+      // Rider ko foran assign karo taake order Rider app mein bell ke
+      // saath nazar aaye. Assign fail ho to order phir bhi place ho —
+      // unassigned order riderOrders fallback se dikh jata hai.
+      let autoRider: { id: number; name: string } | null = null;
+      try {
+        autoRider = await pickAutoRider(db, args.area || rest.area || "");
+      } catch {
+        autoRider = null;
+      }
       const inserted = await db
         .insert(schema.orders)
         .values({
@@ -898,6 +964,8 @@ export const Actions = {
           cutlery: args.cutlery ? 1 : 0,
           note: args.note,
           status: "new",
+          riderId: autoRider?.id ?? null,
+          riderName: autoRider?.name ?? "",
           paymentMethod: args.payment_method,
           paymentTxnId: args.payment_txn_id,
           createdAt: now,
@@ -1272,9 +1340,17 @@ export const Actions = {
     response: okResponse,
     handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
       const db = ctx.db<typeof schema>();
+      const now = new Date();
       await db
         .update(schema.orders)
-        .set({ status: args.status, updatedAt: new Date() })
+        .set({
+          status: args.status,
+          updatedAt: now,
+          // Owner haath se dispatch/deliver kare to bhi waqt record ho,
+          // taake Owner card par pickup/delivered time saaf dikhe.
+          ...(args.status === "on_the_way" ? { riderPickedUpAt: now } : {}),
+          ...(args.status === "delivered" ? { riderDeliveredAt: now } : {}),
+        })
         .where(eq(schema.orders.id, args.order_id));
       ctx.invalidateQueries();
       return { ok: true };
@@ -1305,12 +1381,23 @@ export const Actions = {
         throw new Error(
           `Is rider ka cash Rs ${money.pendingCash} ho gaya hai (limit Rs ${RIDER_CASH_LIMIT}) — pehle settlement karein, phir order dein.`,
         );
+      const curRows = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.id, args.order_id))
+        .limit(1);
+      const cur = curRows[0];
       await db
         .update(schema.orders)
         .set({
           riderId: rider.id,
           riderName: rider.name,
           updatedAt: new Date(),
+          // Naya rider = accept dobara chahiye; Owner ko "Waiting for
+          // rider to accept" dikhe ga jab tak wo Accept na dabaye.
+          ...(cur && cur.riderId !== rider.id && !cur.riderPickedUpAt
+            ? { riderAcceptedAt: null }
+            : {}),
         })
         .where(eq(schema.orders.id, args.order_id));
       ctx.invalidateQueries();
@@ -1382,12 +1469,34 @@ export const Actions = {
         throw new Error(
           "No rider registration found for this number. Register first from the Become a Rider tab.",
         );
-      const ords = await db
+      const mine = await db
         .select()
         .from(schema.orders)
         .where(eq(schema.orders.riderId, rider.id))
         .orderBy(desc(schema.orders.id))
         .limit(20);
+      // Fallback: jo active order kisi rider ko assign nahi (order ke
+      // waqt koi approved rider nahi tha / blocked tha), wo har approved
+      // rider ko dikhao taake bell baje aur order phanse nahi. Ready
+      // honay par "Picked up" dabane wala rider use claim kar leta hai
+      // (riderSetOrderStatus).
+      let unassigned: typeof mine = [];
+      if (rider.status === "approved") {
+        const all = await db
+          .select()
+          .from(schema.orders)
+          .orderBy(desc(schema.orders.id))
+          .limit(50);
+        unassigned = all.filter(
+          (o) =>
+            o.riderId === null &&
+            ["new", "accepted", "preparing", "ready"].includes(o.status),
+        );
+      }
+      const seen = new Set(mine.map((o) => o.id));
+      const ords = [...unassigned.filter((o) => !seen.has(o.id)), ...mine]
+        .sort((a, b) => b.id - a.id)
+        .slice(0, 20);
       const rests = await db.select().from(schema.restaurants);
       const byId = new Map(rests.map((r) => [r.id, r]));
       return {
@@ -1403,6 +1512,47 @@ export const Actions = {
     },
   }),
 
+  riderAcceptOrder: defineAction({
+    description:
+      "Rider direct aaye hue order ko Accept karta hai — Owner tab mein 'Rider accepted' waqt ke saath dikhta hai. Unassigned order accept karne wala rider use claim kar leta hai.",
+    request: z.object({
+      phone: z.string().trim().min(7).max(20),
+      order_id: z.number().int().positive(),
+    }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const db = ctx.db<typeof schema>();
+      const rider = await findRiderByPhone(db, args.phone);
+      if (!rider) throw new Error("No rider registration found for this number.");
+      if (rider.status !== "approved")
+        throw new Error("Only an approved rider can accept an order.");
+      const rows = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.id, args.order_id))
+        .limit(1);
+      const order = rows[0];
+      if (!order) throw new Error("Order not found.");
+      if (order.riderId !== null && order.riderId !== rider.id)
+        throw new Error("This order is assigned to another rider.");
+      if (!["new", "accepted", "preparing", "ready"].includes(order.status))
+        throw new Error("This order can no longer be accepted.");
+      const now = new Date();
+      await db
+        .update(schema.orders)
+        .set({
+          riderId: rider.id,
+          riderName: rider.name,
+          // Dobara Accept dabaye to pehla waqt hi rahe.
+          riderAcceptedAt: order.riderAcceptedAt ?? now,
+          updatedAt: now,
+        })
+        .where(eq(schema.orders.id, args.order_id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
   riderSetOrderStatus: defineAction({
     description:
       "Rider apne assigned order ka status ek tap se badalta hai — order utha liya (on_the_way) ya pohanch gaya (delivered). Sirf wahi rider jis ko order assign hai.",
@@ -1412,7 +1562,7 @@ export const Actions = {
       status: z.enum(["on_the_way", "delivered"]),
     }),
     response: okResponse,
-    async handler(ctx, args) {
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
       const db = ctx.db<typeof schema>();
       const rider = await findRiderByPhone(db, args.phone);
       if (!rider) throw new Error("No rider registration found for this number.");
@@ -1425,7 +1575,11 @@ export const Actions = {
         .limit(1);
       const order = rows[0];
       if (!order) throw new Error("Order not found.");
-      if (order.riderId !== rider.id)
+      // Unassigned ready order ko pickup karne wala approved rider claim
+      // kar leta hai; kisi aur ke assigned order ko haath nahi lag sakta.
+      const claiming =
+        order.riderId === null && args.status === "on_the_way";
+      if (order.riderId !== rider.id && !claiming)
         throw new Error("This order is not assigned to you.");
       if (args.status === "on_the_way" && order.status !== "ready")
         throw new Error(
@@ -1433,9 +1587,24 @@ export const Actions = {
         );
       if (args.status === "delivered" && order.status !== "on_the_way")
         throw new Error("Tap 'Picked up' first, then mark delivered.");
+      const now = new Date();
       await db
         .update(schema.orders)
-        .set({ status: args.status, updatedAt: new Date() })
+        .set({
+          status: args.status,
+          updatedAt: now,
+          ...(claiming ? { riderId: rider.id, riderName: rider.name } : {}),
+          // Pickup/delivered ka waqt Owner tab ke liye record karo.
+          // Bina Accept dabaye pickup ho jaye to accept bhi usi waqt
+          // record ho jata hai (order qabool karke hi uthaya hai).
+          ...(args.status === "on_the_way"
+            ? {
+                riderPickedUpAt: now,
+                ...(order.riderAcceptedAt ? {} : { riderAcceptedAt: now }),
+              }
+            : {}),
+          ...(args.status === "delivered" ? { riderDeliveredAt: now } : {}),
+        })
         .where(eq(schema.orders.id, args.order_id));
       ctx.invalidateQueries();
       return { ok: true };
@@ -1717,9 +1886,30 @@ export const Actions = {
       if (!order) throw new Error("Order not found.");
       if (order.restaurantId !== args.restaurant_id)
         throw new Error("This order does not belong to your restaurant.");
+      const now = new Date();
       await db
         .update(schema.orders)
-        .set({ status: args.status, updatedAt: new Date() })
+        .set({
+          status: args.status,
+          updatedAt: now,
+          // Vendor ke har step ka waqt Owner tab ke liye record karo;
+          // pehla waqt hi rahe agar dobara tap ho jaye.
+          ...(args.status === "accepted" && !order.vendorAcceptedAt
+            ? { vendorAcceptedAt: now }
+            : {}),
+          ...(args.status === "preparing"
+            ? {
+                ...(order.vendorAcceptedAt ? {} : { vendorAcceptedAt: now }),
+                ...(order.vendorPreparingAt ? {} : { vendorPreparingAt: now }),
+              }
+            : {}),
+          ...(args.status === "ready"
+            ? {
+                ...(order.vendorAcceptedAt ? {} : { vendorAcceptedAt: now }),
+                ...(order.vendorReadyAt ? {} : { vendorReadyAt: now }),
+              }
+            : {}),
+        })
         .where(eq(schema.orders.id, args.order_id));
       ctx.invalidateQueries();
       return { ok: true };

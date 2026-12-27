@@ -176,6 +176,15 @@ const MIGRATION_STATEMENTS: string[] = [
   // Menu food photos (2026-12-27): dish + restaurant photo data URLs.
   `ALTER TABLE menu_items ADD COLUMN IF NOT EXISTS photo_url TEXT NOT NULL DEFAULT ''`,
   `ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS photo_url TEXT NOT NULL DEFAULT ''`,
+  // Rider accept/pickup tracking (2026-12-28): Owner tab par dikhe Rider
+  // ne accept/pickup/deliver kab kiya. Nullable — purane orders safe.
+  `ALTER TABLE orders ADD COLUMN IF NOT EXISTS rider_accepted_at TIMESTAMP`,
+  `ALTER TABLE orders ADD COLUMN IF NOT EXISTS rider_picked_up_at TIMESTAMP`,
+  `ALTER TABLE orders ADD COLUMN IF NOT EXISTS rider_delivered_at TIMESTAMP`,
+  // Vendor tracking (2026-12-28): accept/preparing/ready ke waqt.
+  `ALTER TABLE orders ADD COLUMN IF NOT EXISTS vendor_accepted_at TIMESTAMP`,
+  `ALTER TABLE orders ADD COLUMN IF NOT EXISTS vendor_preparing_at TIMESTAMP`,
+  `ALTER TABLE orders ADD COLUMN IF NOT EXISTS vendor_ready_at TIMESTAMP`,
 ];
 
 async function migrate(db: AppDb): Promise<void> {
