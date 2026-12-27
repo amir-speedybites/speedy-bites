@@ -62,6 +62,8 @@ export const restaurants = pgTable("restaurants", {
   voucherCode: text("voucher_code").notNull().default(""),
   // Menu food photos (2026-12-27): restaurant banner photo data URL.
   photoUrl: text("photo_url").notNull().default(""),
+  // Payment ledger (2026-12-28): vendor commission %, default 0.
+  commissionPercent: integer("commission_percent").notNull().default(0),
   lat: doublePrecision("lat"),
   lng: doublePrecision("lng"),
   createdAt: timestamp("created_at")
@@ -150,6 +152,10 @@ export const orders = pgTable("orders", {
   vendorAcceptedAt: timestamp("vendor_accepted_at"),
   vendorPreparingAt: timestamp("vendor_preparing_at"),
   vendorReadyAt: timestamp("vendor_ready_at"),
+  // Payment ledger snapshot (2026-12-28), delivery par fix, nullable.
+  vendorNetAmount: integer("vendor_net_amount"),
+  commissionPercent: integer("commission_percent"),
+  riderPayAmount: integer("rider_pay_amount"),
   // Part 2 — customer payment: "cod" (default) ya "online" (manual transfer).
   paymentMethod: paymentMethodEnum("payment_method").notNull().default("cod"),
   paymentTxnId: text("payment_txn_id").notNull().default(""),
@@ -199,5 +205,27 @@ export const riderSessions = pgTable("rider_sessions", {
   riderId: integer("rider_id").notNull(),
   tokenHash: text("token_hash").notNull(),
   expiresAt: timestamp("expires_at").notNull(),
+  createdAt: timestamp("created_at").notNull().$defaultFn(() => new Date()),
+});
+
+// Payment ledger (2026-12-28): owner → vendor/rider payments + FIFO
+// allocations on delivered orders.
+export const payments = pgTable("payments", {
+  id: serial("id").primaryKey(),
+  payeeType: text("payee_type").notNull(),
+  restaurantId: integer("restaurant_id"),
+  riderId: integer("rider_id"),
+  payeeName: text("payee_name").notNull().default(""),
+  amount: integer("amount").notNull(),
+  method: text("method").notNull(),
+  note: text("note").notNull().default(""),
+  createdAt: timestamp("created_at").notNull().$defaultFn(() => new Date()),
+});
+
+export const paymentAllocations = pgTable("payment_allocations", {
+  id: serial("id").primaryKey(),
+  paymentId: integer("payment_id").notNull(),
+  orderId: integer("order_id").notNull(),
+  amount: integer("amount").notNull(),
   createdAt: timestamp("created_at").notNull().$defaultFn(() => new Date()),
 });

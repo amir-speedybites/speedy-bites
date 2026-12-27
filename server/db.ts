@@ -195,6 +195,41 @@ const MIGRATION_STATEMENTS: string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS vendor_sessions_token_hash_idx ON vendor_sessions (token_hash)`,
   `CREATE INDEX IF NOT EXISTS vendor_sessions_restaurant_id_idx ON vendor_sessions (restaurant_id)`,
+  // Payment ledger (2026-12-28): vendor commission (default 0% — pura
+  // khana ka paisa vendor ko), delivery snapshot, payments + FIFO
+  // allocations, purane delivered orders ka backfill.
+  `ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS commission_percent INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE orders ADD COLUMN IF NOT EXISTS vendor_net_amount INTEGER`,
+  `ALTER TABLE orders ADD COLUMN IF NOT EXISTS commission_percent INTEGER`,
+  `ALTER TABLE orders ADD COLUMN IF NOT EXISTS rider_pay_amount INTEGER`,
+  `CREATE TABLE IF NOT EXISTS payments (
+    id SERIAL PRIMARY KEY,
+    payee_type TEXT NOT NULL,
+    restaurant_id INTEGER,
+    rider_id INTEGER,
+    payee_name TEXT NOT NULL DEFAULT '',
+    amount INTEGER NOT NULL,
+    method TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE INDEX IF NOT EXISTS payments_restaurant_id_idx ON payments (restaurant_id)`,
+  `CREATE INDEX IF NOT EXISTS payments_rider_id_idx ON payments (rider_id)`,
+  `CREATE TABLE IF NOT EXISTS payment_allocations (
+    id SERIAL PRIMARY KEY,
+    payment_id INTEGER NOT NULL,
+    order_id INTEGER NOT NULL,
+    amount INTEGER NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE INDEX IF NOT EXISTS payment_allocations_order_id_idx ON payment_allocations (order_id)`,
+  `CREATE INDEX IF NOT EXISTS payment_allocations_payment_id_idx ON payment_allocations (payment_id)`,
+  // Backfill: purane delivered orders ledger mein aayen (commission 0
+  // par vendor net = subtotal, rider pay Rs 100). Cancelled kabhi nahi.
+  `UPDATE orders SET vendor_net_amount = subtotal, commission_percent = 0
+     WHERE status = 'delivered' AND vendor_net_amount IS NULL`,
+  `UPDATE orders SET rider_pay_amount = 100
+     WHERE status = 'delivered' AND rider_pay_amount IS NULL`,
 ];
 
 async function migrate(db: AppDb): Promise<void> {

@@ -331,6 +331,8 @@ async function riderMoney(
   pendingCash: number;
   deliveredCount: number;
   earnings: number;
+  earningPaid: number;
+  earningPending: number;
   blocked: boolean;
 }> {
   const ords: (typeof schema.orders.$inferSelect)[] = await db
@@ -353,11 +355,123 @@ async function riderMoney(
   const settledTotal = settledRows.reduce((s, x) => s + x.amount, 0);
   const pendingCash = Math.max(0, codCash - settledTotal);
   const deliveredCount = delivered.length;
+  const earnings = delivered.reduce((s, o) => s + riderPayOf(o), 0);
+  const paidByOrder = await paidByOrderFor(db, "rider");
+  const earningPaid = delivered.reduce(
+    (s, o) => s + Math.min(paidByOrder.get(o.id) ?? 0, riderPayOf(o)),
+    0,
+  );
   return {
     pendingCash,
     deliveredCount,
-    earnings: deliveredCount * RIDER_PAY_PER_ORDER,
+    earnings,
+    earningPaid,
+    earningPending: Math.max(0, earnings - earningPaid),
     blocked: pendingCash >= RIDER_CASH_LIMIT,
+  };
+}
+
+// ---- Payment ledger (2026-12-28) ----
+// Aamir ka faisla: commission 0% — pura khana ka paisa vendor ko,
+// taake vendor khushi se restaurant add karwaye. Rate per-vendor
+// editable hai (Owner Payments tab), default 0, chhupa katauti nahi.
+// Hisaab: customer total = khana (discounted subtotal) + platform 20
+// + VAT + delivery 150. Vendor payable = subtotal − commission%.
+// Rider payable = Rs 100/delivered. Owner bachat/order = 70 +
+// commission. VAT tax ki amanat hai, bachat mein nahi gina jata.
+// Discount vendor bear karta hai (subtotal discounted hi base hai).
+
+// Pakistan time (UTC+5, DST nahi) mein din ki shuruaat — server UTC
+// par chalta hai, is liye "aaj" ka hisaab yahan se lo.
+function karachiStartOfDay(now = new Date()): Date {
+  const PKT_MS = 5 * 60 * 60 * 1000;
+  const pkt = new Date(now.getTime() + PKT_MS);
+  pkt.setUTCHours(0, 0, 0, 0);
+  return new Date(pkt.getTime() - PKT_MS);
+}
+
+type LedgerOrder = typeof schema.orders.$inferSelect;
+function vendorNetOf(o: LedgerOrder): number {
+  return o.vendorNetAmount ?? o.subtotal;
+}
+function riderPayOf(o: LedgerOrder): number {
+  return o.riderPayAmount ?? RIDER_PAY_PER_ORDER;
+}
+function commissionOf(o: LedgerOrder): number {
+  return o.subtotal - vendorNetOf(o);
+}
+function deliveredAtOf(o: LedgerOrder): Date {
+  return o.riderDeliveredAt ?? o.updatedAt ?? o.createdAt;
+}
+
+// Har order par vendor/rider ko kitna paid ho chuka (allocations se).
+async function paidByOrderFor(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  db: any,
+  payeeType: "vendor" | "rider",
+): Promise<Map<number, number>> {
+  const pays = await db.select().from(schema.payments);
+  const mine = new Set(
+    pays.filter((x: any) => x.payeeType === payeeType).map((x: any) => x.id),
+  );
+  const allocs = await db.select().from(schema.paymentAllocations);
+  const byOrder = new Map<number, number>();
+  for (const a of allocs) {
+    if (!mine.has(a.paymentId)) continue;
+    byOrder.set(a.orderId, (byOrder.get(a.orderId) ?? 0) + a.amount);
+  }
+  return byOrder;
+}
+
+const paymentShape = z.object({
+  id: z.number(),
+  payee_type: z.enum(["vendor", "rider"]),
+  payee_name: z.string(),
+  amount: z.number(),
+  method: z.enum(["cash", "jazzcash", "easypaisa", "sadapay", "bank"]),
+  note: z.string(),
+  created_at: z.string(),
+});
+function toPayment(row: typeof schema.payments.$inferSelect) {
+  return {
+    id: row.id,
+    payee_type: row.payeeType,
+    payee_name: row.payeeName,
+    amount: row.amount,
+    method: row.method,
+    note: row.note,
+    created_at: row.createdAt.toISOString(),
+  };
+}
+
+// Delivery ke waqt snapshot: vendor net + commission% + rider pay fix.
+// Pehle se snapshot ho to dobara nahi badalta.
+async function deliverySnapshot(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  db: any,
+  order: LedgerOrder,
+): Promise<{
+  vendorNetAmount: number;
+  commissionPercent: number;
+  riderPayAmount: number;
+}> {
+  if (order.vendorNetAmount !== null && order.riderPayAmount !== null) {
+    return {
+      vendorNetAmount: order.vendorNetAmount,
+      commissionPercent: order.commissionPercent ?? 0,
+      riderPayAmount: order.riderPayAmount,
+    };
+  }
+  const rests = await db
+    .select()
+    .from(schema.restaurants)
+    .where(eq(schema.restaurants.id, order.restaurantId))
+    .limit(1);
+  const pct = rests[0]?.commissionPercent ?? 0;
+  return {
+    vendorNetAmount: order.subtotal - Math.round((order.subtotal * pct) / 100),
+    commissionPercent: pct,
+    riderPayAmount: RIDER_PAY_PER_ORDER,
   };
 }
 
@@ -1350,8 +1464,7 @@ export const Actions = {
         .orderBy(desc(schema.orders.id))
         .limit(args.limit);
       const all = await db.select().from(schema.orders);
-      const startOfDay = new Date();
-      startOfDay.setHours(0, 0, 0, 0);
+      const startOfDay = karachiStartOfDay();
       const counts = {
         new: all.filter((o) => o.status === "new").length,
         active: all.filter((o) =>
@@ -1359,11 +1472,18 @@ export const Actions = {
         ).length,
         delivered: all.filter((o) => o.status === "delivered").length,
         cancelled: all.filter((o) => o.status === "cancelled").length,
+        // Owner ki asal bachat aaj: delivery − rider pay + platform
+        // fee + commission (70 + commission/order). VAT amanat hai,
+        // is mein nahi. Pehle yahan total ka sum tha jo ghalat tha.
         revenue_today: all
           .filter(
-            (o) => o.status === "delivered" && o.createdAt >= startOfDay,
+            (o) => o.status === "delivered" && deliveredAtOf(o) >= startOfDay,
           )
-          .reduce((sum, o) => sum + o.total, 0),
+          .reduce(
+            (sum, o) =>
+              sum + o.deliveryFee - riderPayOf(o) + o.platformFee + commissionOf(o),
+            0,
+          ),
       };
       return { orders: rows.map(toOrder), counts };
     },
@@ -1379,11 +1499,23 @@ export const Actions = {
     handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
       const db = ctx.db<typeof schema>();
       const now = new Date();
+      // Delivered par payment snapshot fix (vendor net/commission/
+      // rider pay) — ledger ka hisaab yahin se banta hai.
+      let snapshot = {};
+      if (args.status === "delivered") {
+        const cur = await db
+          .select()
+          .from(schema.orders)
+          .where(eq(schema.orders.id, args.order_id))
+          .limit(1);
+        if (cur[0]) snapshot = await deliverySnapshot(db, cur[0]);
+      }
       await db
         .update(schema.orders)
         .set({
           status: args.status,
           updatedAt: now,
+          ...snapshot,
           // Owner haath se dispatch/deliver kare to bhi waqt record ho,
           // taake Owner card par pickup/delivered time saaf dikhe.
           ...(args.status === "on_the_way" ? { riderPickedUpAt: now } : {}),
@@ -1452,6 +1584,9 @@ export const Actions = {
       pending_cash: z.number(),
       delivered_count: z.number(),
       earnings: z.number(),
+      earning_pending: z.number().default(0),
+      earning_paid: z.number().default(0),
+      payments_received: z.array(paymentShape).default([]),
       blocked: z.boolean(),
       cash_limit: z.number(),
       pay_per_order: z.number(),
@@ -1475,11 +1610,20 @@ export const Actions = {
         .where(eq(schema.settlements.riderId, rider.id))
         .orderBy(desc(schema.settlements.id))
         .limit(20);
+      const received = await db
+        .select()
+        .from(schema.payments)
+        .where(eq(schema.payments.riderId, rider.id))
+        .orderBy(desc(schema.payments.id))
+        .limit(20);
       return {
         rider: await toRider(db, rider),
         pending_cash: money.pendingCash,
         delivered_count: money.deliveredCount,
         earnings: money.earnings,
+        earning_pending: money.earningPending,
+        earning_paid: money.earningPaid,
+        payments_received: received.map(toPayment),
         blocked: money.blocked,
         cash_limit: RIDER_CASH_LIMIT,
         pay_per_order: RIDER_PAY_PER_ORDER,
@@ -1626,11 +1770,16 @@ export const Actions = {
       if (args.status === "delivered" && order.status !== "on_the_way")
         throw new Error("Tap 'Picked up' first, then mark delivered.");
       const now = new Date();
+      const snapshot =
+        args.status === "delivered"
+          ? await deliverySnapshot(db, order)
+          : {};
       await db
         .update(schema.orders)
         .set({
           status: args.status,
           updatedAt: now,
+          ...snapshot,
           ...(claiming ? { riderId: rider.id, riderName: rider.name } : {}),
           // Pickup/delivered ka waqt Owner tab ke liye record karo.
           // Bina Accept dabaye pickup ho jaye to accept bhi usi waqt
@@ -2229,14 +2378,17 @@ export const Actions = {
         .select()
         .from(schema.orders)
         .where(eq(schema.orders.restaurantId, args.restaurant_id));
-      const startOfDay = new Date();
-      startOfDay.setHours(0, 0, 0, 0);
+      const startOfDay = karachiStartOfDay();
       const today = rows.filter((o) => o.createdAt >= startOfDay);
-      const todayDelivered = today.filter((o) => o.status === "delivered");
+      const todayDelivered = rows.filter(
+        (o) => o.status === "delivered" && deliveredAtOf(o) >= startOfDay,
+      );
       return {
         today_orders: today.length,
         today_delivered: todayDelivered.length,
-        today_revenue: todayDelivered.reduce((s, o) => s + o.total, 0),
+        // Vendor ki kamai = khana ki rakam (commission minus), total
+        // nahi — delivery/platform/VAT vendor ke nahi hain.
+        today_revenue: todayDelivered.reduce((s, o) => s + vendorNetOf(o), 0),
         active_orders: rows.filter((o) =>
           ["new", "accepted", "preparing", "ready", "on_the_way"].includes(
             o.status,
@@ -2245,8 +2397,322 @@ export const Actions = {
         total_orders: rows.length,
         total_revenue: rows
           .filter((o) => o.status === "delivered")
-          .reduce((s, o) => s + o.total, 0),
+          .reduce((s, o) => s + vendorNetOf(o), 0),
       };
+    },
+  }),
+
+  // ---- Payment ledger actions (2026-12-28) ----
+  vendorPayments: defineAction({
+    description:
+      "Vendor apna payment hisaab dekhta hai — commission %, aaj ki kamai, pending payment, paid total, order-wise Paid/Partial/Pending aur payment history. Sirf apne restaurant ka (token auth).",
+    request: z.object({
+      restaurant_id: z.number().int().positive(),
+      pin: z.string().trim().max(10).default(""),
+      token: z.string().trim().max(200).default(""),
+    }),
+    response: z.object({
+      commission_percent: z.number(),
+      today_net: z.number(),
+      today_delivered: z.number(),
+      pending: z.number(),
+      paid_total: z.number(),
+      orders: z.array(
+        z.object({
+          order_id: z.number(),
+          delivered_at: z.string(),
+          subtotal: z.number(),
+          commission_amount: z.number(),
+          net: z.number(),
+          paid_amount: z.number(),
+          status: z.enum(["paid", "partial", "pending"]),
+        }),
+      ),
+      payments: z.array(paymentShape),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rest = await requireVendor(db, args.restaurant_id, args.pin, args.token);
+      const rows = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.restaurantId, args.restaurant_id));
+      const delivered = rows
+        .filter((o) => o.status === "delivered")
+        .sort((a, b) => b.id - a.id);
+      const paidByOrder = await paidByOrderFor(db, "vendor");
+      const startOfDay = karachiStartOfDay();
+      const todayDelivered = delivered.filter(
+        (o) => deliveredAtOf(o) >= startOfDay,
+      );
+      let pending = 0;
+      let paidTotal = 0;
+      const orderRows = delivered.slice(0, 100).map((o) => {
+        const net = vendorNetOf(o);
+        const paid = Math.min(paidByOrder.get(o.id) ?? 0, net);
+        return {
+          order_id: o.id,
+          delivered_at: deliveredAtOf(o).toISOString(),
+          subtotal: o.subtotal,
+          commission_amount: commissionOf(o),
+          net,
+          paid_amount: paid,
+          status: (paid >= net ? "paid" : paid > 0 ? "partial" : "pending") as
+            | "paid"
+            | "partial"
+            | "pending",
+        };
+      });
+      for (const o of delivered) {
+        const net = vendorNetOf(o);
+        const paid = Math.min(paidByOrder.get(o.id) ?? 0, net);
+        paidTotal += paid;
+        pending += net - paid;
+      }
+      const pays = await db
+        .select()
+        .from(schema.payments)
+        .where(eq(schema.payments.restaurantId, args.restaurant_id))
+        .orderBy(desc(schema.payments.id))
+        .limit(50);
+      return {
+        commission_percent: rest.commissionPercent ?? 0,
+        today_net: todayDelivered.reduce((s, o) => s + vendorNetOf(o), 0),
+        today_delivered: todayDelivered.length,
+        pending,
+        paid_total: paidTotal,
+        orders: orderRows,
+        payments: pays.map(toPayment),
+      };
+    },
+  }),
+
+  ownerPayments: defineAction({
+    description:
+      "Owner payment board — kis vendor ko kitna dena hai, kis rider ko kitna dena hai aur rider ke paas cash kitna hai, aaj ki bachat aur VAT alag, payment history. Sirf Owner.",
+    request: z.object({}),
+    response: z.object({
+      totals: z.object({
+        vendor_pending: z.number(),
+        rider_pending: z.number(),
+        cash_with_riders: z.number(),
+        today_owner_earning: z.number(),
+        today_vat: z.number(),
+        today_delivered: z.number(),
+      }),
+      vendors: z.array(
+        z.object({
+          restaurant_id: z.number(),
+          name: z.string(),
+          commission_percent: z.number(),
+          pending: z.number(),
+          paid_total: z.number(),
+          today_net: z.number(),
+          delivered_count: z.number(),
+        }),
+      ),
+      riders: z.array(
+        z.object({
+          rider_id: z.number(),
+          name: z.string(),
+          pending_cash: z.number(),
+          earning_total: z.number(),
+          earning_pending: z.number(),
+          earning_paid: z.number(),
+          delivered_count: z.number(),
+          blocked: z.boolean(),
+        }),
+      ),
+      payments: z.array(paymentShape),
+    }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const rests = await db.select().from(schema.restaurants);
+      const allOrders = await db.select().from(schema.orders);
+      const delivered = allOrders.filter((o) => o.status === "delivered");
+      const vendorPaid = await paidByOrderFor(db, "vendor");
+      const startOfDay = karachiStartOfDay();
+      const todayDelivered = delivered.filter(
+        (o) => deliveredAtOf(o) >= startOfDay,
+      );
+      const vendors = rests.map((r) => {
+        const mine = delivered.filter((o) => o.restaurantId === r.id);
+        let pending = 0;
+        let paidTotal = 0;
+        for (const o of mine) {
+          const net = vendorNetOf(o);
+          const paid = Math.min(vendorPaid.get(o.id) ?? 0, net);
+          paidTotal += paid;
+          pending += net - paid;
+        }
+        return {
+          restaurant_id: r.id,
+          name: r.name,
+          commission_percent: r.commissionPercent ?? 0,
+          pending,
+          paid_total: paidTotal,
+          today_net: todayDelivered
+            .filter((o) => o.restaurantId === r.id)
+            .reduce((s, o) => s + vendorNetOf(o), 0),
+          delivered_count: mine.length,
+        };
+      });
+      const riderRows = await db.select().from(schema.riders);
+      const riders = [];
+      for (const r of riderRows) {
+        const money = await riderMoney(db, r.id);
+        riders.push({
+          rider_id: r.id,
+          name: r.name,
+          pending_cash: money.pendingCash,
+          earning_total: money.earnings,
+          earning_pending: money.earningPending,
+          earning_paid: money.earningPaid,
+          delivered_count: money.deliveredCount,
+          blocked: money.blocked,
+        });
+      }
+      const pays = await db
+        .select()
+        .from(schema.payments)
+        .orderBy(desc(schema.payments.id))
+        .limit(50);
+      return {
+        totals: {
+          vendor_pending: vendors.reduce((s, v) => s + v.pending, 0),
+          rider_pending: riders.reduce((s, r) => s + r.earning_pending, 0),
+          cash_with_riders: riders.reduce((s, r) => s + r.pending_cash, 0),
+          today_owner_earning: todayDelivered.reduce(
+            (s, o) =>
+              s + o.deliveryFee - riderPayOf(o) + o.platformFee + commissionOf(o),
+            0,
+          ),
+          today_vat: todayDelivered.reduce((s, o) => s + o.vat, 0),
+          today_delivered: todayDelivered.length,
+        },
+        vendors,
+        riders,
+        payments: pays.map(toPayment),
+      };
+    },
+  }),
+
+  recordPayment: defineAction({
+    description:
+      "Owner vendor ya rider ko payment record karta hai — amount pending se zyada nahi ho sakti, payment sab se purane unpaid delivered orders par FIFO lagti hai. Sirf Owner.",
+    request: z.object({
+      payee_type: z.enum(["vendor", "rider"]),
+      payee_id: z.number().int().positive(),
+      amount: z.number().int().positive(),
+      method: z.enum(["cash", "jazzcash", "easypaisa", "sadapay", "bank"]),
+      note: z.string().trim().max(200).default(""),
+    }),
+    response: z.object({ id: z.number(), pending_after: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const run = async (tx: any) => {
+        let payeeName = "";
+        let dueOrders: { order: LedgerOrder; due: number }[] = [];
+        if (args.payee_type === "vendor") {
+          const rests = await tx
+            .select()
+            .from(schema.restaurants)
+            .where(eq(schema.restaurants.id, args.payee_id))
+            .limit(1);
+          if (!rests[0]) throw new Error("Restaurant not found.");
+          payeeName = rests[0].name;
+          const rows = await tx
+            .select()
+            .from(schema.orders)
+            .where(eq(schema.orders.restaurantId, args.payee_id));
+          const paidByOrder = await paidByOrderFor(tx, "vendor");
+          dueOrders = rows
+            .filter((o: LedgerOrder) => o.status === "delivered")
+            .sort((a: LedgerOrder, b: LedgerOrder) => a.id - b.id)
+            .map((o: LedgerOrder) => ({
+              order: o,
+              due: vendorNetOf(o) - Math.min(paidByOrder.get(o.id) ?? 0, vendorNetOf(o)),
+            }))
+            .filter((x: { due: number }) => x.due > 0);
+        } else {
+          const riderRows = await tx
+            .select()
+            .from(schema.riders)
+            .where(eq(schema.riders.id, args.payee_id))
+            .limit(1);
+          if (!riderRows[0]) throw new Error("Rider not found.");
+          payeeName = riderRows[0].name;
+          const rows = await tx
+            .select()
+            .from(schema.orders)
+            .where(eq(schema.orders.riderId, args.payee_id));
+          const paidByOrder = await paidByOrderFor(tx, "rider");
+          dueOrders = rows
+            .filter((o: LedgerOrder) => o.status === "delivered")
+            .sort((a: LedgerOrder, b: LedgerOrder) => a.id - b.id)
+            .map((o: LedgerOrder) => ({
+              order: o,
+              due: riderPayOf(o) - Math.min(paidByOrder.get(o.id) ?? 0, riderPayOf(o)),
+            }))
+            .filter((x: { due: number }) => x.due > 0);
+        }
+        const pending = dueOrders.reduce((s, x) => s + x.due, 0);
+        if (args.amount > pending)
+          throw new Error(
+            `Amount is more than the pending payment (Rs ${pending}).`,
+          );
+        const inserted = await tx
+          .insert(schema.payments)
+          .values({
+            payeeType: args.payee_type,
+            restaurantId: args.payee_type === "vendor" ? args.payee_id : null,
+            riderId: args.payee_type === "rider" ? args.payee_id : null,
+            payeeName,
+            amount: args.amount,
+            method: args.method,
+            note: args.note,
+          })
+          .returning({ id: schema.payments.id });
+        const paymentId = inserted[0]?.id;
+        if (!paymentId) throw new Error("Could not save payment.");
+        let left = args.amount;
+        for (const x of dueOrders) {
+          if (left <= 0) break;
+          const alloc = Math.min(left, x.due);
+          await tx.insert(schema.paymentAllocations).values({
+            paymentId,
+            orderId: x.order.id,
+            amount: alloc,
+          });
+          left -= alloc;
+        }
+        return { id: paymentId, pending_after: pending - args.amount };
+      };
+      const result =
+        typeof db.transaction === "function"
+          ? await db.transaction(run)
+          : await run(db);
+      ctx.invalidateQueries();
+      return result;
+    },
+  }),
+
+  setCommission: defineAction({
+    description:
+      "Owner kisi vendor ka commission % set karta hai (0–50). Default 0 hai; naya rate sirf aage ke delivered orders par lagega, purana hisaab snapshot se fix rehta hai. Sirf Owner.",
+    request: z.object({
+      restaurant_id: z.number().int().positive(),
+      percent: z.number().int().min(0).max(50),
+    }),
+    response: okResponse,
+    handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.restaurants)
+        .set({ commissionPercent: args.percent })
+        .where(eq(schema.restaurants.id, args.restaurant_id));
+      ctx.invalidateQueries();
+      return { ok: true };
     },
   }),
 

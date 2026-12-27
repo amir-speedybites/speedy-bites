@@ -74,6 +74,8 @@ const CONTENT_TYPES: Record<string, string> = {
   ".svg": "image/svg+xml",
   ".ico": "image/x-icon",
   ".txt": "text/plain; charset=utf-8",
+  // New-order bell sound (Chime Rush mp3, 2026-12-28).
+  ".mp3": "audio/mpeg",
 };
 
 // Sirf Owner kar sakta hai — baqi sab public hain (order karna, track
@@ -102,6 +104,12 @@ const OWNER_ONLY_ACTIONS = new Set([
   "ownerRiderLogins",
   "ownerRestaurantPhones",
   "resetRiderPassword",
+  // Payment ledger: sirf Owner payment dekh/record kar sakta hai aur
+  // commission set kar sakta hai. Vendor apna hisaab vendorPayments
+  // (token auth) se dekhta hai.
+  "ownerPayments",
+  "recordPayment",
+  "setCommission",
 ]);
 
 type ActionDef = {
