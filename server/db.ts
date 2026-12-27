@@ -185,6 +185,16 @@ const MIGRATION_STATEMENTS: string[] = [
   `ALTER TABLE orders ADD COLUMN IF NOT EXISTS vendor_accepted_at TIMESTAMP`,
   `ALTER TABLE orders ADD COLUMN IF NOT EXISTS vendor_preparing_at TIMESTAMP`,
   `ALTER TABLE orders ADD COLUMN IF NOT EXISTS vendor_ready_at TIMESTAMP`,
+  // Vendor session token (2026-12-28): PIN ek dafa, token 90 din.
+  `CREATE TABLE IF NOT EXISTS vendor_sessions (
+    id SERIAL PRIMARY KEY,
+    restaurant_id INTEGER NOT NULL,
+    token_hash TEXT NOT NULL,
+    expires_at TIMESTAMP NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+  )`,
+  `CREATE INDEX IF NOT EXISTS vendor_sessions_token_hash_idx ON vendor_sessions (token_hash)`,
+  `CREATE INDEX IF NOT EXISTS vendor_sessions_restaurant_id_idx ON vendor_sessions (restaurant_id)`,
 ];
 
 async function migrate(db: AppDb): Promise<void> {

@@ -450,7 +450,7 @@ async function toRider(
 // jata hai ke PIN owner se lein.
 const OTP_TTL_MS = 5 * 60 * 1000;
 const OTP_MAX_PER_HOUR = 3;
-const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const SESSION_TTL_MS = 90 * 24 * 60 * 60 * 1000; // Rider: 90 din (2026-12-28)
 const pendingOtpPlain = new Map();
 
 // WebCrypto (node:crypto import client macro ko torta hai).
@@ -514,14 +514,32 @@ async function issueRiderSession(db: any, riderId: number): Promise<string> {
   return token;
 }
 
-// Vendor app (2026-12-03): har vendor call se pehle PIN verify hota hai —
-// restaurant_id + pin mile to hi us restaurant ka data milta hai. PIN kabhi
-// response mein nahi bheja jata.
+// Vendor app: PIN sirf ek dafa login par (2026-12-28, Aamir ka order
+// "pin aik bar Lagay bar bar vendor ko pin na lagana pare"). vendorLogin
+// phone+PIN verify karke 90 din ka session token deta hai; phone par sirf
+// token save hota hai, PIN nahi. Har vendor call token se verify hoti hai;
+// purana PIN rasta back-compat ke liye rakha hai. Owner PIN badlay to us
+// restaurant ke saare sessions revoke ho jate hain.
+const VENDOR_SESSION_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+async function issueVendorSession(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  db: any,
+  restaurantId: number,
+): Promise<string> {
+  const token = hex(crypto.getRandomValues(new Uint8Array(32)));
+  await db.insert(schema.vendorSessions).values({
+    restaurantId,
+    tokenHash: await sha256(token),
+    expiresAt: new Date(Date.now() + VENDOR_SESSION_TTL_MS),
+  });
+  return token;
+}
 async function requireVendor(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   db: any,
   restaurantId: number,
   pin: string,
+  token = "",
 ): Promise<typeof schema.restaurants.$inferSelect> {
   const rows = await db
     .select()
@@ -530,6 +548,24 @@ async function requireVendor(
     .limit(1);
   const rest = rows[0];
   if (!rest) throw new Error("Restaurant not found.");
+  if (token) {
+    const sessions = await db
+      .select()
+      .from(schema.vendorSessions)
+      .where(eq(schema.vendorSessions.tokenHash, await sha256(token)))
+      .limit(1);
+    const sess = sessions[0];
+    if (
+      !sess ||
+      sess.restaurantId !== restaurantId ||
+      sess.expiresAt.getTime() <= Date.now()
+    ) {
+      throw new Error(
+        "Your vendor login has expired. Please log in again with your mobile number and PIN.",
+      );
+    }
+    return rest;
+  }
   if (!rest.vendorPin || rest.vendorPin !== pin)
     throw new Error("Wrong vendor PIN. Get the PIN from the owner.");
   return rest;
@@ -679,7 +715,9 @@ export const Actions = {
           name: r.name,
           area: r.area,
           cuisine: r.cuisine,
-          phone: r.phone,
+          // Vendor login number customer ko nahi dikhana (2026-12-28):
+          // phone sirf Owner ko ownerRestaurantPhones se milta hai.
+          phone: "",
           address: r.address,
           maps_url: r.mapsUrl,
           delivery_fee: r.deliveryFee,
@@ -1717,12 +1755,11 @@ export const Actions = {
       // (bina address) bhi chalta rahe.
       address: z.string().trim().max(300).default(""),
       maps_url: z.string().trim().max(500).default(""),
-      // Vendor app (2026-12-03): vendor login ke liye restaurant ka phone
-      // + PIN — dono owner set karta hai, dono optional (purane restaurants
-      // ke liye khaali rehte hain; PIN baad mein setVendorPin se bhi lag
-      // sakta hai). PIN 4–10 digits.
-      phone: z.string().trim().max(20).default(""),
-      vendor_pin: z.string().trim().max(10).default(""),
+      // Vendor app: vendor mobile + PIN LAZMI (2026-12-28) — bina in ke
+      // vendor login nahi kar sakta aur order us tak nahi pohanchta.
+      // Har vendor ka number alag hona chahiye (duplicate neeche reject).
+      phone: z.string().trim().min(7).max(20),
+      vendor_pin: z.string().trim().min(4).max(10),
       delivery_fee: z.number().int().min(0).max(10000).default(150),
       min_order: z.number().int().min(0).max(100000).default(0),
       // Foodpanda-style CORE (2026-12-03): delivery time window, deal
@@ -1749,8 +1786,22 @@ export const Actions = {
           "Google Maps link is not valid — it must start with http:// or https://.",
         );
       }
-      if (args.vendor_pin && !/^\d{4,10}$/.test(args.vendor_pin)) {
-        throw new Error("Vendor PIN must be 4–10 digits.");
+      if (!args.phone.trim()) {
+        throw new Error("Vendor mobile number is required — the vendor logs in with this number.");
+      }
+      if (!/^\d{4,10}$/.test(args.vendor_pin)) {
+        throw new Error("Vendor PIN is required and must be 4–10 digits.");
+      }
+      const existingRests = await db.select().from(schema.restaurants);
+      const wantPhone = normalizePhone(args.phone);
+      if (
+        existingRests.some(
+          (r: any) => r.phone && normalizePhone(r.phone) === wantPhone,
+        )
+      ) {
+        throw new Error(
+          "This mobile number is already used by another restaurant. Please enter a different vendor number.",
+        );
       }
       if (args.delivery_time_max < args.delivery_time_min) {
         throw new Error("Delivery time (max) cannot be less than min.");
@@ -1795,7 +1846,8 @@ export const Actions = {
       "Owner kisi restaurant vendor PIN set ya badal deta hai (4–10 digits). Sirf Owner kar sakta hai.",
     request: z.object({
       restaurant_id: z.number().int().positive(),
-      pin: z.string().trim().min(4).max(10),
+      pin: z.string().trim().max(10).default(""),
+      token: z.string().trim().max(200).default(""),
     }),
     response: okResponse,
     handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
@@ -1807,6 +1859,11 @@ export const Actions = {
         .update(schema.restaurants)
         .set({ vendorPin: args.pin })
         .where(eq(schema.restaurants.id, args.restaurant_id));
+      // PIN badla to purane vendor sessions khatam — vendor ko naye PIN
+      // se ek dafa dobara login karna hoga, saaf login screen milegi.
+      await db
+        .delete(schema.vendorSessions)
+        .where(eq(schema.vendorSessions.restaurantId, args.restaurant_id));
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -1823,22 +1880,71 @@ export const Actions = {
       restaurant_id: z.number(),
       name: z.string(),
       area: z.string(),
+      token: z.string(),
     }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      const rows = await db
-        .select()
-        .from(schema.restaurants)
-        .where(eq(schema.restaurants.phone, args.phone))
-        .limit(1);
-      const rest = rows[0];
+      const rows = await db.select().from(schema.restaurants);
+      const want = normalizePhone(args.phone);
+      const rest = rows.find(
+        (r: any) => r.phone && normalizePhone(r.phone) === want,
+      );
       if (!rest)
         throw new Error(
           "No restaurant found for this number. Ask the owner to check the number.",
         );
       if (!rest.vendorPin || rest.vendorPin !== args.pin)
         throw new Error("Wrong vendor PIN. Get the PIN from the owner.");
-      return { restaurant_id: rest.id, name: rest.name, area: rest.area };
+      const token = await issueVendorSession(db, rest.id);
+      return {
+        restaurant_id: rest.id,
+        name: rest.name,
+        area: rest.area,
+        token,
+      };
+    },
+  }),
+
+  vendorLogout: defineAction({
+    description:
+      "Vendor logout — server session token khatam ho jata hai, dobara login par PIN lagega.",
+    request: z.object({ token: z.string().trim().max(200).default("") }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const db = ctx.db<typeof schema>();
+      if (args.token) {
+        await db
+          .delete(schema.vendorSessions)
+          .where(
+            eq(schema.vendorSessions.tokenHash, await sha256(args.token)),
+          );
+      }
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  ownerRestaurantPhones: defineAction({
+    description:
+      "Owner ko har restaurant ka vendor login number deta hai. Customer catalog mein phone nahi jata. Sirf Owner kar sakta hai.",
+    request: z.object({}),
+    response: z.object({
+      phones: z.array(
+        z.object({ restaurant_id: z.number(), phone: z.string() }),
+      ),
+    }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.restaurants)
+        .orderBy(asc(schema.restaurants.id));
+      return {
+        phones: rows.map((r: any) => ({
+          restaurant_id: r.id,
+          phone: r.phone,
+        })),
+      };
     },
   }),
 
@@ -1847,13 +1953,14 @@ export const Actions = {
       "Vendor ko SIRF us ke apne restaurant ke orders dikhata hai — doosre restaurant ke orders kabhi nahi.",
     request: z.object({
       restaurant_id: z.number().int().positive(),
-      pin: z.string().trim().min(4).max(10),
+      pin: z.string().trim().max(10).default(""),
+      token: z.string().trim().max(200).default(""),
       limit: z.number().int().positive().max(200).default(100),
     }),
     response: z.object({ orders: z.array(orderShape) }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      await requireVendor(db, args.restaurant_id, args.pin);
+      await requireVendor(db, args.restaurant_id, args.pin, args.token);
       const rows = await db
         .select()
         .from(schema.orders)
@@ -1869,14 +1976,15 @@ export const Actions = {
       "Vendor apne order ka status badalta hai — qubool, tayyari, tayyar (ready), ya cancel. Sirf apne restaurant ke orders par.",
     request: z.object({
       restaurant_id: z.number().int().positive(),
-      pin: z.string().trim().min(4).max(10),
+      pin: z.string().trim().max(10).default(""),
+      token: z.string().trim().max(200).default(""),
       order_id: z.number().int().positive(),
       status: z.enum(["accepted", "preparing", "ready", "cancelled"]),
     }),
     response: okResponse,
     handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
       const db = ctx.db<typeof schema>();
-      await requireVendor(db, args.restaurant_id, args.pin);
+      await requireVendor(db, args.restaurant_id, args.pin, args.token);
       const rows = await db
         .select()
         .from(schema.orders)
@@ -1920,7 +2028,8 @@ export const Actions = {
     description: "Vendor ko us ke apne restaurant ka menu dikhata hai.",
     request: z.object({
       restaurant_id: z.number().int().positive(),
-      pin: z.string().trim().min(4).max(10),
+      pin: z.string().trim().max(10).default(""),
+      token: z.string().trim().max(200).default(""),
     }),
     response: z.object({
       items: z.array(menuItemShape),
@@ -1930,7 +2039,7 @@ export const Actions = {
     }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      const rest = await requireVendor(db, args.restaurant_id, args.pin);
+      const rest = await requireVendor(db, args.restaurant_id, args.pin, args.token);
       const rows = await db
         .select()
         .from(schema.menuItems)
@@ -1947,7 +2056,8 @@ export const Actions = {
     description: "Vendor apne menu mein nayi dish add karta hai.",
     request: z.object({
       restaurant_id: z.number().int().positive(),
-      pin: z.string().trim().min(4).max(10),
+      pin: z.string().trim().max(10).default(""),
+      token: z.string().trim().max(200).default(""),
       name: z.string().trim().min(1).max(100),
       description: z.string().trim().max(200).default(""),
       price: z.number().int().min(1).max(1000000),
@@ -1961,7 +2071,7 @@ export const Actions = {
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      await requireVendor(db, args.restaurant_id, args.pin);
+      await requireVendor(db, args.restaurant_id, args.pin, args.token);
       const inserted = await db
         .insert(schema.menuItems)
         .values({
@@ -1986,14 +2096,15 @@ export const Actions = {
     description: "Vendor apni dish ko available ya khatam mark karta hai.",
     request: z.object({
       restaurant_id: z.number().int().positive(),
-      pin: z.string().trim().min(4).max(10),
+      pin: z.string().trim().max(10).default(""),
+      token: z.string().trim().max(200).default(""),
       item_id: z.number().int().positive(),
       available: z.boolean(),
     }),
     response: okResponse,
     handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
       const db = ctx.db<typeof schema>();
-      await requireVendor(db, args.restaurant_id, args.pin);
+      await requireVendor(db, args.restaurant_id, args.pin, args.token);
       await requireVendorItem(db, args.restaurant_id, args.item_id);
       await db
         .update(schema.menuItems)
@@ -2008,14 +2119,15 @@ export const Actions = {
     description: "Vendor apni dish price badalta hai.",
     request: z.object({
       restaurant_id: z.number().int().positive(),
-      pin: z.string().trim().min(4).max(10),
+      pin: z.string().trim().max(10).default(""),
+      token: z.string().trim().max(200).default(""),
       item_id: z.number().int().positive(),
       price: z.number().int().min(1).max(1000000),
     }),
     response: okResponse,
     handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
       const db = ctx.db<typeof schema>();
-      await requireVendor(db, args.restaurant_id, args.pin);
+      await requireVendor(db, args.restaurant_id, args.pin, args.token);
       await requireVendorItem(db, args.restaurant_id, args.item_id);
       await db
         .update(schema.menuItems)
@@ -2030,13 +2142,14 @@ export const Actions = {
     description: "Vendor apni dish menu se hata deta hai.",
     request: z.object({
       restaurant_id: z.number().int().positive(),
-      pin: z.string().trim().min(4).max(10),
+      pin: z.string().trim().max(10).default(""),
+      token: z.string().trim().max(200).default(""),
       item_id: z.number().int().positive(),
     }),
     response: okResponse,
     handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
       const db = ctx.db<typeof schema>();
-      await requireVendor(db, args.restaurant_id, args.pin);
+      await requireVendor(db, args.restaurant_id, args.pin, args.token);
       await requireVendorItem(db, args.restaurant_id, args.item_id);
       await db
         .delete(schema.menuItems)
@@ -2053,14 +2166,15 @@ export const Actions = {
     description: "Vendor sets or removes the photo of one of his dishes. Empty photo_url removes it.",
     request: z.object({
       restaurant_id: z.number().int().positive(),
-      pin: z.string().trim().min(4).max(10),
+      pin: z.string().trim().max(10).default(""),
+      token: z.string().trim().max(200).default(""),
       item_id: z.number().int().positive(),
       photo_url: z.string().default(""),
     }),
     response: okResponse,
     handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
       const db = ctx.db<typeof schema>();
-      await requireVendor(db, args.restaurant_id, args.pin);
+      await requireVendor(db, args.restaurant_id, args.pin, args.token);
       await requireVendorItem(db, args.restaurant_id, args.item_id);
       await db
         .update(schema.menuItems)
@@ -2075,13 +2189,14 @@ export const Actions = {
     description: "Vendor sets or removes his restaurant banner photo. Empty photo_url removes it.",
     request: z.object({
       restaurant_id: z.number().int().positive(),
-      pin: z.string().trim().min(4).max(10),
+      pin: z.string().trim().max(10).default(""),
+      token: z.string().trim().max(200).default(""),
       photo_url: z.string().default(""),
     }),
     response: okResponse,
     handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
       const db = ctx.db<typeof schema>();
-      await requireVendor(db, args.restaurant_id, args.pin);
+      await requireVendor(db, args.restaurant_id, args.pin, args.token);
       await db
         .update(schema.restaurants)
         .set({ photoUrl: validatePhotoUrl(args.photo_url) })
@@ -2096,7 +2211,8 @@ export const Actions = {
       "Vendor ko us ke restaurant ki aaj ki sales summary dikhata hai — aaj ke orders, delivered, aaj ki kamai aur active orders.",
     request: z.object({
       restaurant_id: z.number().int().positive(),
-      pin: z.string().trim().min(4).max(10),
+      pin: z.string().trim().max(10).default(""),
+      token: z.string().trim().max(200).default(""),
     }),
     response: z.object({
       today_orders: z.number(),
@@ -2108,7 +2224,7 @@ export const Actions = {
     }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      await requireVendor(db, args.restaurant_id, args.pin);
+      await requireVendor(db, args.restaurant_id, args.pin, args.token);
       const rows = await db
         .select()
         .from(schema.orders)

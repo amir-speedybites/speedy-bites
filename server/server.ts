@@ -100,6 +100,7 @@ const OWNER_ONLY_ACTIONS = new Set([
   "setVendorPin",
   // Rider login PIN codes + password reset sirf Owner.
   "ownerRiderLogins",
+  "ownerRestaurantPhones",
   "resetRiderPassword",
 ]);
 

@@ -186,6 +186,14 @@ export const riderOtps = pgTable("rider_otps", {
   createdAt: timestamp("created_at").notNull().$defaultFn(() => new Date()),
 });
 
+export const vendorSessions = pgTable("vendor_sessions", {
+  id: serial("id").primaryKey(),
+  restaurantId: integer("restaurant_id").notNull(),
+  tokenHash: text("token_hash").notNull(),
+  expiresAt: timestamp("expires_at").notNull(),
+  createdAt: timestamp("created_at").notNull().$defaultFn(() => new Date()),
+});
+
 export const riderSessions = pgTable("rider_sessions", {
   id: serial("id").primaryKey(),
   riderId: integer("rider_id").notNull(),
