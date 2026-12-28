@@ -301,6 +301,8 @@ const orderShape = z.object({
   // Tracking (2026-12-22): aakhri status change ka waqt — customer/rider
   // ko "aakhri update" dikhane ke liye.
   updated_at: z.string().default(""),
+  // Customer ne is delivered order ko rating di ya nahi (2026-12-28).
+  rated: z.boolean().default(false),
 });
 
 type OrderRow = typeof schema.orders.$inferSelect;
@@ -719,7 +721,7 @@ function toMenuItem(
   };
 }
 
-function toOrder(row: OrderRow): z.infer<typeof orderShape> {
+function toOrder(row: OrderRow, rated = false): z.infer<typeof orderShape> {
   let items: z.infer<typeof orderItemShape>[] = [];
   try {
     const parsed: unknown = JSON.parse(row.itemsJson);
@@ -790,6 +792,7 @@ function toOrder(row: OrderRow): z.infer<typeof orderShape> {
     payment_txn_id: row.paymentTxnId,
     created_at: row.createdAt.toISOString(),
     updated_at: row.updatedAt.toISOString(),
+    rated,
   };
 }
 
@@ -895,9 +898,13 @@ export const Actions = {
       "A customer leaves a star rating + comment for a restaurant. The restaurant's rating and review count update from all reviews.",
     request: z.object({
       restaurant_id: z.number().int().positive(),
-      reviewer_name: z.string().trim().min(2).max(60),
+      // Rating sirf asal DELIVERED order par (2026-12-28): order_id +
+      // wahi mobile number jo order par diya tha. Ek order, ek rating.
+      order_id: z.number().int().positive(),
+      customer_phone: z.string().trim().min(7).max(20),
+      reviewer_name: z.string().trim().max(60).default(""),
       rating: z.number().int().min(1).max(5),
-      comment: z.string().trim().min(1).max(500),
+      comment: z.string().trim().max(500).default(""),
     }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
@@ -908,11 +915,34 @@ export const Actions = {
         .where(eq(schema.restaurants.id, args.restaurant_id))
         .limit(1);
       if (!restRows[0]) throw new Error("Restaurant not found.");
+      const orderRows = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.id, args.order_id))
+        .limit(1);
+      const order = orderRows[0];
+      if (
+        !order ||
+        order.restaurantId !== args.restaurant_id ||
+        normalizePhone(order.customerPhone) !== normalizePhone(args.customer_phone)
+      ) {
+        throw new Error("This order was not found for this mobile number.");
+      }
+      if (order.status !== "delivered") {
+        throw new Error("You can rate the restaurant after your order is delivered.");
+      }
+      const existing = await db
+        .select()
+        .from(schema.reviews)
+        .where(eq(schema.reviews.orderId, args.order_id))
+        .limit(1);
+      if (existing[0]) throw new Error("You already rated this order.");
       const inserted = await db
         .insert(schema.reviews)
         .values({
           restaurantId: args.restaurant_id,
-          reviewerName: args.reviewer_name,
+          orderId: args.order_id,
+          reviewerName: args.reviewer_name || order.customerName,
           rating: args.rating,
           comment: args.comment,
         })
@@ -1144,7 +1174,11 @@ export const Actions = {
         .where(eq(schema.orders.customerPhone, args.phone))
         .orderBy(desc(schema.orders.id))
         .limit(20);
-      return { orders: rows.map(toOrder) };
+      const reviewRows = await db.select().from(schema.reviews);
+      const ratedIds = new Set(
+        reviewRows.map((r: any) => r.orderId).filter((x: any) => x != null),
+      );
+      return { orders: rows.map((r: any) => toOrder(r, ratedIds.has(r.id))) };
     },
   }),
 
@@ -1915,9 +1949,9 @@ export const Actions = {
       // (% off, auto-applied) + voucher code, aur optional GPS coords
       // (Distance sort). Rating/review_count reviews se bante hain —
       // addRestaurant se set nahi hote.
-      delivery_time_min: z.number().int().min(1).max(300).default(25),
-      delivery_time_max: z.number().int().min(1).max(300).default(40),
-      discount_percent: z.number().int().min(0).max(90).default(0),
+      delivery_time_min: z.number().int().min(1).max(300).default(30),
+      delivery_time_max: z.number().int().min(1).max(300).default(45),
+      discount_percent: z.number().int().min(0).max(50).default(0),
       voucher_code: z.string().trim().max(30).default(""),
       // Menu food photos (2026-12-27): optional banner photo data URL.
       photo_url: z.string().default(""),
@@ -2185,6 +2219,11 @@ export const Actions = {
       // Menu food photos (2026-12-27): vendor apni banner photo preview
       // yahin se dekhta hai.
       restaurant_photo_url: z.string(),
+      discount_percent: z.number(),
+      delivery_time_min: z.number(),
+      delivery_time_max: z.number(),
+      rating: z.number(),
+      review_count: z.number(),
     }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
@@ -2197,6 +2236,11 @@ export const Actions = {
       return {
         items: rows.map((i) => toMenuItem(i)),
         restaurant_photo_url: rest.photoUrl ?? "",
+        discount_percent: rest.discountPercent ?? 0,
+        delivery_time_min: rest.deliveryTimeMin ?? 30,
+        delivery_time_max: rest.deliveryTimeMax ?? 45,
+        rating: rest.rating ?? 0,
+        review_count: rest.reviewCount ?? 0,
       };
     },
   }),
@@ -2710,6 +2754,69 @@ export const Actions = {
       await db
         .update(schema.restaurants)
         .set({ commissionPercent: args.percent })
+        .where(eq(schema.restaurants.id, args.restaurant_id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  // Restaurant card offer (2026-12-28): discount % (0-50, vendor bear
+  // karta hai — order total mein pehle se auto-apply hota hai, double
+  // discount nahi) + delivery time window. Owner setRestaurantOffer se,
+  // vendor apna vendorSetRestaurantOffer (token) se set karta hai.
+  setRestaurantOffer: defineAction({
+    description:
+      "Owner sets a restaurant's discount percent (0-50) and delivery time window in minutes. Discount auto-applies to order totals.",
+    request: z.object({
+      restaurant_id: z.number().int().positive(),
+      discount_percent: z.number().int().min(0).max(50),
+      delivery_time_min: z.number().int().min(5).max(180),
+      delivery_time_max: z.number().int().min(5).max(240),
+    }),
+    response: okResponse,
+    handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const db = ctx.db<typeof schema>();
+      if (args.delivery_time_max < args.delivery_time_min) {
+        throw new Error("Delivery time (max) cannot be less than min.");
+      }
+      await db
+        .update(schema.restaurants)
+        .set({
+          discountPercent: args.discount_percent,
+          deliveryTimeMin: args.delivery_time_min,
+          deliveryTimeMax: args.delivery_time_max,
+        })
+        .where(eq(schema.restaurants.id, args.restaurant_id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  vendorSetRestaurantOffer: defineAction({
+    description:
+      "Vendor sets own restaurant's discount percent (0-50) and delivery time window in minutes.",
+    request: z.object({
+      restaurant_id: z.number().int().positive(),
+      pin: z.string().trim().max(10).default(""),
+      token: z.string().trim().max(200).default(""),
+      discount_percent: z.number().int().min(0).max(50),
+      delivery_time_min: z.number().int().min(5).max(180),
+      delivery_time_max: z.number().int().min(5).max(240),
+    }),
+    response: okResponse,
+    handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const db = ctx.db<typeof schema>();
+      await requireVendor(db, args.restaurant_id, args.pin, args.token);
+      if (args.delivery_time_max < args.delivery_time_min) {
+        throw new Error("Delivery time (max) cannot be less than min.");
+      }
+      await db
+        .update(schema.restaurants)
+        .set({
+          discountPercent: args.discount_percent,
+          deliveryTimeMin: args.delivery_time_min,
+          deliveryTimeMax: args.delivery_time_max,
+        })
         .where(eq(schema.restaurants.id, args.restaurant_id));
       ctx.invalidateQueries();
       return { ok: true };

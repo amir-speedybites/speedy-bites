@@ -56,8 +56,8 @@ export const restaurants = pgTable("restaurants", {
   // voucher code, aur optional GPS coords (Distance sort ke liye).
   rating: doublePrecision("rating").notNull().default(0),
   reviewCount: integer("review_count").notNull().default(0),
-  deliveryTimeMin: integer("delivery_time_min").notNull().default(25),
-  deliveryTimeMax: integer("delivery_time_max").notNull().default(40),
+  deliveryTimeMin: integer("delivery_time_min").notNull().default(30),
+  deliveryTimeMax: integer("delivery_time_max").notNull().default(45),
   discountPercent: integer("discount_percent").notNull().default(0),
   voucherCode: text("voucher_code").notNull().default(""),
   // Menu food photos (2026-12-27): restaurant banner photo data URL.
@@ -96,6 +96,8 @@ export const menuItems = pgTable("menu_items", {
 export const reviews = pgTable("reviews", {
   id: serial("id").primaryKey(),
   restaurantId: integer("restaurant_id").notNull(),
+  // Rating asal delivered order se judi (2026-12-28): ek order, ek rating.
+  orderId: integer("order_id"),
   reviewerName: text("reviewer_name").notNull(),
   rating: integer("rating").notNull(),
   comment: text("comment").notNull().default(""),

@@ -195,6 +195,9 @@ const MIGRATION_STATEMENTS: string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS vendor_sessions_token_hash_idx ON vendor_sessions (token_hash)`,
   `CREATE INDEX IF NOT EXISTS vendor_sessions_restaurant_id_idx ON vendor_sessions (restaurant_id)`,
+  // Rating delivered order se judi (2026-12-28): ek order par ek hi rating.
+  `ALTER TABLE reviews ADD COLUMN IF NOT EXISTS order_id INTEGER`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS reviews_order_id_uidx ON reviews (order_id) WHERE order_id IS NOT NULL`,
   // Payment ledger (2026-12-28): vendor commission (default 0% — pura
   // khana ka paisa vendor ko), delivery snapshot, payments + FIFO
   // allocations, purane delivered orders ka backfill.

@@ -110,6 +110,8 @@ const OWNER_ONLY_ACTIONS = new Set([
   "ownerPayments",
   "recordPayment",
   "setCommission",
+  // Discount % + delivery time sirf Owner (vendor apna token se set karta hai).
+  "setRestaurantOffer",
 ]);
 
 type ActionDef = {
