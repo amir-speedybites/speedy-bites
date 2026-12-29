@@ -115,6 +115,8 @@ export const riders = pgTable("riders", {
   status: riderStatusEnum("status").notNull().default("pending"),
   passwordHash: text("password_hash").notNull().default(""),
   lastLoginAt: timestamp("last_login_at"),
+  // Online/Offline pill (2026-12-29 map wali Rider app): 1 online, 0 offline.
+  isOnline: integer("is_online").notNull().default(1),
   createdAt: timestamp("created_at")
     .notNull()
     .$defaultFn(() => new Date()),

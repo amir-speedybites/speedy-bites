@@ -155,6 +155,8 @@ const MIGRATION_STATEMENTS: string[] = [
   // Rider login (2026-12-27): mobile PIN + rider ka apna password.
   `ALTER TABLE riders ADD COLUMN IF NOT EXISTS password_hash TEXT NOT NULL DEFAULT ''`,
   `ALTER TABLE riders ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMP`,
+  // Online/Offline pill (2026-12-29): default online, purane riders safe.
+  `ALTER TABLE riders ADD COLUMN IF NOT EXISTS is_online INTEGER NOT NULL DEFAULT 1`,
   `CREATE TABLE IF NOT EXISTS rider_otps (
     id SERIAL PRIMARY KEY,
     rider_id INTEGER NOT NULL,

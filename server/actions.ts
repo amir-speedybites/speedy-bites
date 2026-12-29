@@ -220,6 +220,9 @@ const riderShape = z.object({
   // Rider login (2026-12-27): password set ya nahi + aakhri login.
   has_password: z.boolean(),
   last_login_at: z.string().nullable(),
+  // Map wali Rider app (2026-12-29): Online/Offline pill ki asal halat.
+  // Offline rider ko naya order auto-assign nahi hota.
+  is_online: z.boolean().default(true),
 });
 
 const settlementShape = z.object({
@@ -265,6 +268,10 @@ const orderShape = z.object({
   // actions mein khaali rehta hai (purane orders / bina-address restaurants).
   restaurant_address: z.string().default(""),
   restaurant_maps_url: z.string().default(""),
+  // Restaurant GPS pin (2026-12-29 map wali Rider app): riderOrders
+  // bharta hai; null ho to pin nahi lagta, address + navigation kaafi hai.
+  restaurant_lat: z.number().nullable().default(null),
+  restaurant_lng: z.number().nullable().default(null),
   items: z.array(orderItemShape),
   subtotal: z.number(),
   delivery_fee: z.number(),
@@ -496,6 +503,8 @@ async function pickAutoRider(
     .where(eq(schema.riders.status, "approved"));
   const candidates: { id: number; name: string; areaMatch: boolean; active: number }[] = [];
   for (const r of riders) {
+    // Offline rider ko naya order nahi (2026-12-29 map wali Rider app).
+    if ((r as { isOnline?: number }).isOnline === 0) continue;
     const money = await riderMoney(db, r.id);
     if (money.blocked) continue;
     const mine = await db
@@ -554,6 +563,7 @@ async function toRider(
     blocked: money.blocked,
     has_password: Boolean(row.passwordHash),
     last_login_at: row.lastLoginAt ? row.lastLoginAt.toISOString() : null,
+    is_online: (row as { isOnline?: number }).isOnline !== 0,
   };
 }
 
@@ -770,6 +780,8 @@ function toOrder(row: OrderRow, rated = false): z.infer<typeof orderShape> {
     restaurant_name: row.restaurantName,
     restaurant_address: "",
     restaurant_maps_url: "",
+    restaurant_lat: null,
+    restaurant_lng: null,
     items,
     subtotal: row.subtotal,
     delivery_fee: row.deliveryFee,
@@ -1697,7 +1709,7 @@ export const Actions = {
       // honay par "Picked up" dabane wala rider use claim kar leta hai
       // (riderSetOrderStatus).
       let unassigned: typeof mine = [];
-      if (rider.status === "approved") {
+      if (rider.status === "approved" && (rider as { isOnline?: number }).isOnline !== 0) {
         const all = await db
           .select()
           .from(schema.orders)
@@ -1722,9 +1734,32 @@ export const Actions = {
             ...toOrder(o),
             restaurant_address: rest?.address ?? "",
             restaurant_maps_url: rest?.mapsUrl ?? "",
+            restaurant_lat: rest?.lat ?? null,
+            restaurant_lng: rest?.lng ?? null,
           };
         }),
       };
+    },
+  }),
+
+  setRiderOnline: defineAction({
+    description:
+      "Rider Online/Offline pill (2026-12-29 map wali Rider app). Offline rider ko naya order auto-assign nahi hota aur unassigned orders bhi nahi dikhte; pehle se assigned order waisa hi rehta hai.",
+    request: z.object({
+      phone: z.string().trim().min(7).max(20),
+      online: z.boolean(),
+    }),
+    response: z.object({ ok: z.boolean(), is_online: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rider = await findRiderByPhone(db, args.phone);
+      if (!rider) throw new Error("No rider registration found for this number.");
+      await db
+        .update(schema.riders)
+        .set({ isOnline: args.online ? 1 : 0 })
+        .where(eq(schema.riders.id, rider.id));
+      ctx.invalidateQueries();
+      return { ok: true, is_online: args.online };
     },
   }),
 
