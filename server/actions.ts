@@ -310,6 +310,43 @@ const orderShape = z.object({
   updated_at: z.string().default(""),
   // Customer ne is delivered order ko rating di ya nahi (2026-12-28).
   rated: z.boolean().default(false),
+  // Return-to-vendor (2026-12-29): khana restaurant wapas gaya ya nahi.
+  // status 'cancelled' rehta hai; ye fields flow batate hain. Photo
+  // sirf owner/vendor/rider lists mein jati hai — trackOrders customer
+  // ko return_photo_url khaali bhejta hai.
+  return_state: z
+    .enum(["none", "returning", "proof_uploaded", "confirmed"])
+    .default("none"),
+  return_reason: z.string().default(""),
+  return_note: z.string().default(""),
+  return_photo_url: z.string().default(""),
+  return_requested_at: z.string().nullable().default(null),
+  return_proof_at: z.string().nullable().default(null),
+  return_confirmed_at: z.string().nullable().default(null),
+  return_confirmed_by: z.string().default(""),
+});
+
+// Dispatch request (2026-12-29): rider ka masla, Owner ka faisla.
+// restaurant/customer/order fields lookup se bharte hain taake Owner
+// app bell/badge + card seedha isi response se bana sake.
+const dispatchRequestShape = z.object({
+  id: z.number(),
+  order_id: z.number(),
+  rider_id: z.number(),
+  rider_name: z.string().default(""),
+  restaurant_id: z.number(),
+  restaurant_name: z.string().default(""),
+  customer_name: z.string().default(""),
+  customer_phone: z.string().default(""),
+  order_status: z.string().default(""),
+  reason: z.string().default(""),
+  note: z.string().default(""),
+  status: z
+    .enum(["open", "cancelled_order", "continue_delivery", "closed"])
+    .default("open"),
+  owner_reply: z.string().default(""),
+  created_at: z.string(),
+  resolved_at: z.string().nullable().default(null),
 });
 
 type OrderRow = typeof schema.orders.$inferSelect;
@@ -731,6 +768,79 @@ function toMenuItem(
   };
 }
 
+// Purani rows mein naye columns undefined ho sakte hain (migration se
+// pehle ki row / purana client) — safe defaults, kabhi crash nahi.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function isoOrNull(v: any): string | null {
+  if (!v) return null;
+  const d = v instanceof Date ? v : new Date(v);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function returnStateOf(row: any): "none" | "returning" | "proof_uploaded" | "confirmed" {
+  return ["returning", "proof_uploaded", "confirmed"].includes(row?.returnState)
+    ? row.returnState
+    : "none";
+}
+
+// Cancel + return (2026-12-29): order raste mein tha (on_the_way) aur
+// rider assigned tha to khana rider ke paas hai — return flow shuru
+// karo. Pickup se pehle cancel ho to plain cancel, koi return nahi.
+// Delivered order kabhi cancel/return nahi hota.
+async function cancelOrderWithReturn(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  db: any,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  order: any,
+  reason: string,
+): Promise<void> {
+  if (order.status === "delivered")
+    throw new Error("A delivered order cannot be cancelled or returned.");
+  const now = new Date();
+  const returning = order.status === "on_the_way" && order.riderId !== null;
+  await db
+    .update(schema.orders)
+    .set({
+      status: "cancelled",
+      updatedAt: now,
+      ...(returning
+        ? {
+            returnState: "returning",
+            returnReason: reason,
+            returnRequestedAt: now,
+            returnPhotoUrl: "",
+            returnProofAt: null,
+            returnConfirmedAt: null,
+            returnConfirmedBy: "",
+          }
+        : {}),
+    })
+    .where(eq(schema.orders.id, order.id));
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function toDispatch(row: any, order: any): z.infer<typeof dispatchRequestShape> {
+  return {
+    id: row.id,
+    order_id: row.orderId,
+    rider_id: row.riderId,
+    rider_name: row.riderName ?? "",
+    restaurant_id: row.restaurantId,
+    restaurant_name: order?.restaurantName ?? "",
+    customer_name: order?.customerName ?? "",
+    customer_phone: order?.customerPhone ?? "",
+    order_status: order?.status ?? "",
+    reason: row.reason ?? "",
+    note: row.note ?? "",
+    status: ["cancelled_order", "continue_delivery", "closed"].includes(row.status)
+      ? row.status
+      : "open",
+    owner_reply: row.ownerReply ?? "",
+    created_at: isoOrNull(row.createdAt) ?? new Date(0).toISOString(),
+    resolved_at: isoOrNull(row.resolvedAt),
+  };
+}
+
 function toOrder(row: OrderRow, rated = false): z.infer<typeof orderShape> {
   let items: z.infer<typeof orderItemShape>[] = [];
   try {
@@ -805,6 +915,22 @@ function toOrder(row: OrderRow, rated = false): z.infer<typeof orderShape> {
     created_at: row.createdAt.toISOString(),
     updated_at: row.updatedAt.toISOString(),
     rated,
+    // Return fields — purani row mein undefined hon to safe defaults.
+    return_state: returnStateOf(row),
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return_reason: (row as any).returnReason ?? "",
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return_note: (row as any).returnNote ?? "",
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return_photo_url: (row as any).returnPhotoUrl ?? "",
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return_requested_at: isoOrNull((row as any).returnRequestedAt),
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return_proof_at: isoOrNull((row as any).returnProofAt),
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return_confirmed_at: isoOrNull((row as any).returnConfirmedAt),
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return_confirmed_by: (row as any).returnConfirmedBy ?? "",
   };
 }
 
@@ -1190,7 +1316,14 @@ export const Actions = {
       const ratedIds = new Set(
         reviewRows.map((r: any) => r.orderId).filter((x: any) => x != null),
       );
-      return { orders: rows.map((r: any) => toOrder(r, ratedIds.has(r.id))) };
+      // Return proof photo customer ko kabhi nahi jati (2026-12-29) —
+      // wo sirf owner/vendor/rider ke liye hai.
+      return {
+        orders: rows.map((r: any) => ({
+          ...toOrder(r, ratedIds.has(r.id)),
+          return_photo_url: "",
+        })),
+      };
     },
   }),
 
@@ -1531,7 +1664,7 @@ export const Actions = {
             0,
           ),
       };
-      return { orders: rows.map(toOrder), counts };
+      return { orders: rows.map((r) => toOrder(r)), counts };
     },
   }),
 
@@ -1545,16 +1678,25 @@ export const Actions = {
     handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
       const db = ctx.db<typeof schema>();
       const now = new Date();
+      const curRows = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.id, args.order_id))
+        .limit(1);
+      const cur = curRows[0];
+      // Owner cancel (2026-12-29): raste mein tha + rider assigned tha
+      // to khana wapas aayega (return flow, reason owner_cancelled);
+      // warna plain cancel. Delivered order cancel nahi hota.
+      if (args.status === "cancelled" && cur) {
+        await cancelOrderWithReturn(db, cur, "owner_cancelled");
+        ctx.invalidateQueries();
+        return { ok: true };
+      }
       // Delivered par payment snapshot fix (vendor net/commission/
       // rider pay) — ledger ka hisaab yahin se banta hai.
       let snapshot = {};
-      if (args.status === "delivered") {
-        const cur = await db
-          .select()
-          .from(schema.orders)
-          .where(eq(schema.orders.id, args.order_id))
-          .limit(1);
-        if (cur[0]) snapshot = await deliverySnapshot(db, cur[0]);
+      if (args.status === "delivered" && cur) {
+        snapshot = await deliverySnapshot(db, cur);
       }
       await db
         .update(schema.orders)
@@ -1697,12 +1839,39 @@ export const Actions = {
         throw new Error(
           "No rider registration found for this number. Register first from the Become a Rider tab.",
         );
-      const mine = await db
+      const mineRecent = await db
         .select()
         .from(schema.orders)
         .where(eq(schema.orders.riderId, rider.id))
         .orderBy(desc(schema.orders.id))
-        .limit(20);
+        .limit(100);
+      // Return walay orders (2026-12-29) rider ko lazmi dikhte rahen —
+      // status 'cancelled' hai is liye purane orders ki bheer mein dab
+      // sakte hain; alag se utha kar sab se pehle rakho.
+      const mineReturning = await db
+        .select()
+        .from(schema.orders)
+        .where(
+          and(
+            eq(schema.orders.riderId, rider.id),
+            eq(schema.orders.returnState, "returning"),
+          ),
+        )
+        .orderBy(desc(schema.orders.id));
+      const mineProof = await db
+        .select()
+        .from(schema.orders)
+        .where(
+          and(
+            eq(schema.orders.riderId, rider.id),
+            eq(schema.orders.returnState, "proof_uploaded"),
+          ),
+        )
+        .orderBy(desc(schema.orders.id));
+      const mineById = new Map(
+        [...mineReturning, ...mineProof, ...mineRecent].map((o: any) => [o.id, o]),
+      );
+      const mine = [...mineById.values()];
       // Fallback: jo active order kisi rider ko assign nahi (order ke
       // waqt koi approved rider nahi tha / blocked tha), wo har approved
       // rider ko dikhao taake bell baje aur order phanse nahi. Ready
@@ -1721,9 +1890,17 @@ export const Actions = {
             ["new", "accepted", "preparing", "ready"].includes(o.status),
         );
       }
-      const seen = new Set(mine.map((o) => o.id));
-      const ords = [...unassigned.filter((o) => !seen.has(o.id)), ...mine]
-        .sort((a, b) => b.id - a.id)
+      const seen = new Set(mine.map((o: any) => o.id));
+      // Sorting: return pending (returning/proof_uploaded) sab se
+      // pehle, phir baqi newest first — limit 20 mein return dabay na.
+      const returnRank = (o: any) =>
+        ["returning", "proof_uploaded"].includes(returnStateOf(o)) ? 0 : 1;
+      const ords = [
+        ...mine.filter((o: any) => returnRank(o) === 0),
+        ...unassigned.filter((o: any) => !seen.has(o.id)),
+        ...mine.filter((o: any) => returnRank(o) === 1),
+      ]
+        .sort((a: any, b: any) => returnRank(a) - returnRank(b) || b.id - a.id)
         .slice(0, 20);
       const rests = await db.select().from(schema.restaurants);
       const byId = new Map(rests.map((r) => [r.id, r]));
@@ -1864,6 +2041,377 @@ export const Actions = {
         .where(eq(schema.orders.id, args.order_id));
       ctx.invalidateQueries();
       return { ok: true };
+    },
+  }),
+
+  // ---- Return-to-vendor (2026-12-29) ----
+  // Customer ne order na liya to rider khana restaurant wapas le jata
+  // hai: report -> photo proof -> vendor/owner confirm. Order status
+  // 'cancelled' ho jata hai, is liye earning/vendor payable/pending
+  // cash/revenue mein kabhi nahi aata (wo sab sirf delivered par hain).
+  riderReportReturn: defineAction({
+    description:
+      "Rider batata hai ke customer ne order nahi liya — order cancel ho jata hai aur khana restaurant wapas le jana hai (return flow shuru). Sirf assigned approved rider, sirf on_the_way order par.",
+    request: z.object({
+      phone: z.string().trim().min(7).max(20),
+      order_id: z.number().int().positive(),
+      reason: z.enum([
+        "customer_refused",
+        "customer_not_available",
+        "wrong_address",
+        "other",
+      ]),
+      note: z.string().trim().max(300).default(""),
+    }),
+    response: okResponse,
+    handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const db = ctx.db<typeof schema>();
+      const rider = await findRiderByPhone(db, args.phone);
+      if (!rider) throw new Error("No rider registration found for this number.");
+      if (rider.status !== "approved")
+        throw new Error("Only an approved rider can report a return.");
+      const rows = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.id, args.order_id))
+        .limit(1);
+      const order = rows[0];
+      if (!order) throw new Error("Order not found.");
+      if (order.riderId !== rider.id)
+        throw new Error("This order is not assigned to you.");
+      if (order.status !== "on_the_way")
+        throw new Error(
+          "Return can only be reported while the order is on the way.",
+        );
+      const now = new Date();
+      await db
+        .update(schema.orders)
+        .set({
+          status: "cancelled",
+          returnState: "returning",
+          returnReason: args.reason,
+          returnNote: args.note,
+          returnPhotoUrl: "",
+          returnRequestedAt: now,
+          returnProofAt: null,
+          returnConfirmedAt: null,
+          returnConfirmedBy: "",
+          updatedAt: now,
+        })
+        .where(eq(schema.orders.id, args.order_id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  riderUploadReturnProof: defineAction({
+    description:
+      "Rider khana restaurant wapas pohanchane ki photo proof bhejta hai. Sirf assigned rider, sirf jab return_state 'returning' ho.",
+    request: z.object({
+      phone: z.string().trim().min(7).max(20),
+      order_id: z.number().int().positive(),
+      photo_url: z.string().default(""),
+    }),
+    response: okResponse,
+    handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const db = ctx.db<typeof schema>();
+      const rider = await findRiderByPhone(db, args.phone);
+      if (!rider) throw new Error("No rider registration found for this number.");
+      if (rider.status !== "approved")
+        throw new Error("Only an approved rider can upload return proof.");
+      const rows = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.id, args.order_id))
+        .limit(1);
+      const order = rows[0];
+      if (!order) throw new Error("Order not found.");
+      if (order.riderId !== rider.id)
+        throw new Error("This order is not assigned to you.");
+      if (returnStateOf(order) !== "returning")
+        throw new Error("This order is not waiting for return proof.");
+      if (!args.photo_url)
+        throw new Error("Please take a photo of the returned food first.");
+      const now = new Date();
+      await db
+        .update(schema.orders)
+        .set({
+          returnState: "proof_uploaded",
+          returnPhotoUrl: validatePhotoUrl(args.photo_url),
+          returnProofAt: now,
+          updatedAt: now,
+        })
+        .where(eq(schema.orders.id, args.order_id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  vendorConfirmReturn: defineAction({
+    description:
+      "Vendor confirm karta hai ke khana wapas mil gaya (rider ki photo proof dekh kar). Sirf apne restaurant ke order par, sirf proof_uploaded halat mein.",
+    request: z.object({
+      restaurant_id: z.number().int().positive(),
+      pin: z.string().trim().max(10).default(""),
+      token: z.string().trim().max(200).default(""),
+      order_id: z.number().int().positive(),
+    }),
+    response: okResponse,
+    handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const db = ctx.db<typeof schema>();
+      await requireVendor(db, args.restaurant_id, args.pin, args.token);
+      const rows = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.id, args.order_id))
+        .limit(1);
+      const order = rows[0];
+      if (!order) throw new Error("Order not found.");
+      if (order.restaurantId !== args.restaurant_id)
+        throw new Error("This order does not belong to your restaurant.");
+      if (returnStateOf(order) !== "proof_uploaded")
+        throw new Error("Return proof has not been uploaded for this order yet.");
+      const now = new Date();
+      await db
+        .update(schema.orders)
+        .set({
+          returnState: "confirmed",
+          returnConfirmedAt: now,
+          returnConfirmedBy: "vendor",
+          updatedAt: now,
+        })
+        .where(eq(schema.orders.id, args.order_id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  ownerConfirmReturn: defineAction({
+    description:
+      "Owner confirm karta hai ke khana restaurant wapas pohanch gaya (vendor confirm na kare to). Sirf Owner, sirf proof_uploaded halat mein.",
+    request: z.object({
+      order_id: z.number().int().positive(),
+    }),
+    response: okResponse,
+    handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.id, args.order_id))
+        .limit(1);
+      const order = rows[0];
+      if (!order) throw new Error("Order not found.");
+      if (returnStateOf(order) !== "proof_uploaded")
+        throw new Error("Return proof has not been uploaded for this order yet.");
+      const now = new Date();
+      await db
+        .update(schema.orders)
+        .set({
+          returnState: "confirmed",
+          returnConfirmedAt: now,
+          returnConfirmedBy: "owner",
+          updatedAt: now,
+        })
+        .where(eq(schema.orders.id, args.order_id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  // ---- Dispatch requests (2026-12-29) ----
+  // Rider raste mein masla ho to Owner ko request; Owner faisla kare:
+  // cancel (khana wapas, return flow) ya delivery jaari. Cancelled/
+  // return order earning mein kabhi nahi aata (sirf delivered par hai).
+  riderDispatchRequest: defineAction({
+    description:
+      "Rider Owner ko dispatch request bhejta hai (customer ka phone band, jawab nahi, address na mile, cancel ki darkhwast). Sirf assigned rider, active order par. Ek order par open request pehle se ho to wahi update ho jati hai.",
+    request: z.object({
+      phone: z.string().trim().min(7).max(20),
+      order_id: z.number().int().positive(),
+      reason: z.enum([
+        "customer_phone_off",
+        "customer_not_answering",
+        "address_not_found",
+        "cancel_order",
+        "other",
+      ]),
+      note: z.string().trim().max(300).default(""),
+    }),
+    response: z.object({ ok: z.literal(true), request_id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rider = await findRiderByPhone(db, args.phone);
+      if (!rider) throw new Error("No rider registration found for this number.");
+      if (rider.status !== "approved")
+        throw new Error("Only an approved rider can send a dispatch request.");
+      const rows = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.id, args.order_id))
+        .limit(1);
+      const order = rows[0];
+      if (!order) throw new Error("Order not found.");
+      if (order.riderId !== rider.id)
+        throw new Error("This order is not assigned to you.");
+      if (
+        !["new", "accepted", "preparing", "ready", "on_the_way"].includes(
+          order.status,
+        )
+      )
+        throw new Error("Dispatch request can only be sent for an active order.");
+      const existing = await db
+        .select()
+        .from(schema.dispatchRequests)
+        .where(
+          and(
+            eq(schema.dispatchRequests.orderId, args.order_id),
+            eq(schema.dispatchRequests.status, "open"),
+          ),
+        )
+        .orderBy(desc(schema.dispatchRequests.id))
+        .limit(1);
+      if (existing[0]) {
+        await db
+          .update(schema.dispatchRequests)
+          .set({
+            riderId: rider.id,
+            riderName: rider.name,
+            reason: args.reason,
+            note: args.note,
+          })
+          .where(eq(schema.dispatchRequests.id, existing[0].id));
+        ctx.invalidateQueries();
+        return { ok: true as const, request_id: existing[0].id };
+      }
+      const inserted = await db
+        .insert(schema.dispatchRequests)
+        .values({
+          orderId: order.id,
+          riderId: rider.id,
+          riderName: rider.name,
+          restaurantId: order.restaurantId,
+          reason: args.reason,
+          note: args.note,
+          status: "open",
+          ownerReply: "",
+        })
+        .returning({ id: schema.dispatchRequests.id });
+      const row = inserted[0];
+      if (!row) throw new Error("Could not save dispatch request.");
+      ctx.invalidateQueries();
+      return { ok: true as const, request_id: row.id };
+    },
+  }),
+
+  ownerDispatchRequests: defineAction({
+    description:
+      "Owner ko dispatch requests ki list deta hai, newest first — restaurant/customer/order ki tafseel ke saath (bell/badge isi se banta hai). Sirf Owner.",
+    request: z.object({
+      limit: z.number().int().positive().max(200).default(100),
+    }),
+    response: z.object({ requests: z.array(dispatchRequestShape) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.dispatchRequests)
+        .orderBy(desc(schema.dispatchRequests.id))
+        .limit(args.limit);
+      const orders = await db.select().from(schema.orders);
+      const byId = new Map(orders.map((o: any) => [o.id, o]));
+      return {
+        requests: rows.map((r: any) => toDispatch(r, byId.get(r.orderId))),
+      };
+    },
+  }),
+
+  ownerDispatchResolve: defineAction({
+    description:
+      "Owner dispatch request ka faisla karta hai: cancel_order (raste mein ho to khana wapas — return flow; pickup se pehle plain cancel) ya continue_delivery (order waisa hi). Sirf Owner. Delivered order cancel nahi hota.",
+    request: z.object({
+      request_id: z.number().int().positive(),
+      decision: z.enum(["cancel_order", "continue_delivery"]),
+      reply: z.string().trim().max(500).default(""),
+    }),
+    response: okResponse,
+    handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.dispatchRequests)
+        .where(eq(schema.dispatchRequests.id, args.request_id))
+        .limit(1);
+      const req = rows[0];
+      if (!req) throw new Error("Dispatch request not found.");
+      if (req.status !== "open")
+        throw new Error("This dispatch request is already resolved.");
+      if (args.decision === "cancel_order") {
+        const orderRows = await db
+          .select()
+          .from(schema.orders)
+          .where(eq(schema.orders.id, req.orderId))
+          .limit(1);
+        const order = orderRows[0];
+        // Delivered par cancelOrderWithReturn error deta hai aur
+        // request open rehti hai (Owner continue_delivery kar sakta hai).
+        if (order && order.status !== "cancelled") {
+          await cancelOrderWithReturn(db, order, "owner_cancelled");
+        } else if (order && order.status === "delivered") {
+          throw new Error("A delivered order cannot be cancelled or returned.");
+        }
+      }
+      await db
+        .update(schema.dispatchRequests)
+        .set({
+          status:
+            args.decision === "cancel_order"
+              ? "cancelled_order"
+              : "continue_delivery",
+          ownerReply: args.reply,
+          resolvedAt: new Date(),
+        })
+        .where(eq(schema.dispatchRequests.id, args.request_id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  riderDispatchStatus: defineAction({
+    description:
+      "Rider apni dispatch requests dekhta hai — Owner ka faisla aur jawab isi se dikhta hai. order_id dein to sirf us order ki.",
+    request: z.object({
+      phone: z.string().trim().min(7).max(20),
+      order_id: z.number().int().positive().optional(),
+    }),
+    response: z.object({ requests: z.array(dispatchRequestShape) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rider = await findRiderByPhone(db, args.phone);
+      if (!rider) throw new Error("No rider registration found for this number.");
+      const rows = args.order_id
+        ? await db
+            .select()
+            .from(schema.dispatchRequests)
+            .where(
+              and(
+                eq(schema.dispatchRequests.riderId, rider.id),
+                eq(schema.dispatchRequests.orderId, args.order_id),
+              ),
+            )
+            .orderBy(desc(schema.dispatchRequests.id))
+            .limit(20)
+        : await db
+            .select()
+            .from(schema.dispatchRequests)
+            .where(eq(schema.dispatchRequests.riderId, rider.id))
+            .orderBy(desc(schema.dispatchRequests.id))
+            .limit(20);
+      const orders = await db.select().from(schema.orders);
+      const byId = new Map(orders.map((o: any) => [o.id, o]));
+      return {
+        requests: rows.map((r: any) => toDispatch(r, byId.get(r.orderId))),
+      };
     },
   }),
 
@@ -2185,7 +2733,7 @@ export const Actions = {
         .where(eq(schema.orders.restaurantId, args.restaurant_id))
         .orderBy(desc(schema.orders.id))
         .limit(args.limit);
-      return { orders: rows.map(toOrder) };
+      return { orders: rows.map((r) => toOrder(r)) };
     },
   }),
 
@@ -2212,6 +2760,15 @@ export const Actions = {
       if (!order) throw new Error("Order not found.");
       if (order.restaurantId !== args.restaurant_id)
         throw new Error("This order does not belong to your restaurant.");
+      // Vendor cancel (2026-12-29): order raste mein tha + rider
+      // assigned tha to khana wapas aayega (return flow, reason
+      // vendor_cancelled); pickup se pehle ho to plain cancel.
+      // Delivered order cancel nahi hota.
+      if (args.status === "cancelled") {
+        await cancelOrderWithReturn(db, order, "vendor_cancelled");
+        ctx.invalidateQueries();
+        return { ok: true };
+      }
       const now = new Date();
       await db
         .update(schema.orders)
@@ -2768,8 +3325,10 @@ export const Actions = {
         return { id: paymentId, pending_after: pending - args.amount };
       };
       const result =
-        typeof db.transaction === "function"
-          ? await db.transaction(run)
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        typeof (db as any).transaction === "function"
+          ? // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            await (db as any).transaction(run)
           : await run(db);
       ctx.invalidateQueries();
       return result;
@@ -2859,14 +3418,23 @@ export const Actions = {
   }),
 
   setRestaurantOpen: defineAction({
-    description: "Opens or closes a restaurant for new orders.",
+    description:
+      "Opens or closes a restaurant for new orders. Owner bina pin/token bhejta hai (Owner cookie server layer par check hoti hai); Vendor app pin/token bhejta hai to requireVendor se verify hota hai — vendor sirf apna restaurant khol/band kar sakta hai.",
     request: z.object({
       restaurant_id: z.number().int().positive(),
       is_open: z.boolean(),
+      pin: z.string().trim().max(10).default(""),
+      token: z.string().trim().max(200).default(""),
     }),
     response: okResponse,
     handler: async (ctx, args): Promise<z.infer<typeof okResponse>> => {
       const db = ctx.db<typeof schema>();
+      // Vendor rasta (2026-12-29): pin/token aaya ho to lazmi verify —
+      // ghalat token/PIN par toggle nahi hoga. Dono khaali hon to Owner
+      // rasta hai (cookie gate server layer par hai), purana behavior.
+      if (args.pin || args.token) {
+        await requireVendor(db, args.restaurant_id, args.pin, args.token);
+      }
       await db
         .update(schema.restaurants)
         .set({ isOpen: args.is_open ? 1 : 0 })

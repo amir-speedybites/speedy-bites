@@ -82,8 +82,15 @@ const CONTENT_TYPES: Record<string, string> = {
 // karna, rider register karna) ya auth endpoints khud hain.
 const OWNER_ONLY_ACTIONS = new Set([
   "addRestaurant",
-  "setRestaurantOpen",
+  // setRestaurantOpen yahan nahi: vendor bhi token/PIN se apna
+  // restaurant Open/Closed karta hai — neeche special gate hai.
   "deleteRestaurant",
+  "setOrderStatus",
+  "assignRider",
+  // Return proof + dispatch faisla sirf Owner.
+  "ownerConfirmReturn",
+  "ownerDispatchRequests",
+  "ownerDispatchResolve",
   "addMenuItem",
   "setMenuItemAvailable",
   "deleteMenuItem",
@@ -214,6 +221,19 @@ async function handleActions(req: Request): Promise<Response> {
   if (OWNER_ONLY_ACTIONS.has(action)) {
     const token = parseOwnerToken(req.headers.get("cookie"));
     if (!isOwnerToken(token)) {
+      return jsonResponse({ error: "Owner PIN is required." }, 403);
+    }
+  }
+  // setRestaurantOpen: Owner cookie YA vendor pin/token (action khud
+  // requireVendor se verify karta hai). Dono na hon to 403 — koi ajnabi
+  // kisi ka restaurant band nahi kar sakta.
+  if (action === "setRestaurantOpen") {
+    const token = parseOwnerToken(req.headers.get("cookie"));
+    const a = (args ?? {}) as { pin?: unknown; token?: unknown };
+    const hasVendorAuth =
+      (typeof a.pin === "string" && a.pin.length > 0) ||
+      (typeof a.token === "string" && a.token.length > 0);
+    if (!isOwnerToken(token) && !hasVendorAuth) {
       return jsonResponse({ error: "Owner PIN is required." }, 403);
     }
   }

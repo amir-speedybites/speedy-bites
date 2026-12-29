@@ -235,6 +235,33 @@ const MIGRATION_STATEMENTS: string[] = [
      WHERE status = 'delivered' AND vendor_net_amount IS NULL`,
   `UPDATE orders SET rider_pay_amount = 100
      WHERE status = 'delivered' AND rider_pay_amount IS NULL`,
+  // Return-to-vendor (2026-12-29): purani rows ko safe defaults milte
+  // hain (return_state 'none'), koi purana order return mein nahi jata.
+  `ALTER TABLE orders ADD COLUMN IF NOT EXISTS return_state TEXT NOT NULL DEFAULT 'none'`,
+  `ALTER TABLE orders ADD COLUMN IF NOT EXISTS return_reason TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE orders ADD COLUMN IF NOT EXISTS return_note TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE orders ADD COLUMN IF NOT EXISTS return_photo_url TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE orders ADD COLUMN IF NOT EXISTS return_requested_at TIMESTAMP`,
+  `ALTER TABLE orders ADD COLUMN IF NOT EXISTS return_proof_at TIMESTAMP`,
+  `ALTER TABLE orders ADD COLUMN IF NOT EXISTS return_confirmed_at TIMESTAMP`,
+  `ALTER TABLE orders ADD COLUMN IF NOT EXISTS return_confirmed_by TEXT NOT NULL DEFAULT ''`,
+  // Dispatch requests (2026-12-29): rider ka masla -> Owner ka faisla.
+  `CREATE TABLE IF NOT EXISTS dispatch_requests (
+    id SERIAL PRIMARY KEY,
+    order_id INTEGER NOT NULL,
+    rider_id INTEGER NOT NULL,
+    rider_name TEXT NOT NULL DEFAULT '',
+    restaurant_id INTEGER NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open',
+    owner_reply TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    resolved_at TIMESTAMP
+  )`,
+  `CREATE INDEX IF NOT EXISTS dispatch_requests_order_id_idx ON dispatch_requests (order_id)`,
+  `CREATE INDEX IF NOT EXISTS dispatch_requests_rider_id_idx ON dispatch_requests (rider_id)`,
+  `CREATE INDEX IF NOT EXISTS dispatch_requests_status_idx ON dispatch_requests (status)`,
 ];
 
 async function migrate(db: AppDb): Promise<void> {

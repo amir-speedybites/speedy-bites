@@ -156,6 +156,17 @@ export const orders = pgTable("orders", {
   vendorAcceptedAt: timestamp("vendor_accepted_at"),
   vendorPreparingAt: timestamp("vendor_preparing_at"),
   vendorReadyAt: timestamp("vendor_ready_at"),
+  // Return-to-vendor (2026-12-29): status 'cancelled' rehta hai, ye
+  // columns wapas pohanchane ka flow chalate hain. return_state:
+  // none | returning | proof_uploaded | confirmed (TEXT, SQLite jaisa).
+  returnState: text("return_state").notNull().default("none"),
+  returnReason: text("return_reason").notNull().default(""),
+  returnNote: text("return_note").notNull().default(""),
+  returnPhotoUrl: text("return_photo_url").notNull().default(""),
+  returnRequestedAt: timestamp("return_requested_at"),
+  returnProofAt: timestamp("return_proof_at"),
+  returnConfirmedAt: timestamp("return_confirmed_at"),
+  returnConfirmedBy: text("return_confirmed_by").notNull().default(""),
   // Payment ledger snapshot (2026-12-28), delivery par fix, nullable.
   vendorNetAmount: integer("vendor_net_amount"),
   commissionPercent: integer("commission_percent"),
@@ -232,4 +243,21 @@ export const paymentAllocations = pgTable("payment_allocations", {
   orderId: integer("order_id").notNull(),
   amount: integer("amount").notNull(),
   createdAt: timestamp("created_at").notNull().$defaultFn(() => new Date()),
+});
+
+// Dispatch requests (2026-12-29): rider ka masla -> Owner ka faisla
+// (cancel + return, ya delivery jaari). Status TEXT: open |
+// cancelled_order | continue_delivery | closed.
+export const dispatchRequests = pgTable("dispatch_requests", {
+  id: serial("id").primaryKey(),
+  orderId: integer("order_id").notNull(),
+  riderId: integer("rider_id").notNull(),
+  riderName: text("rider_name").notNull().default(""),
+  restaurantId: integer("restaurant_id").notNull(),
+  reason: text("reason").notNull().default(""),
+  note: text("note").notNull().default(""),
+  status: text("status").notNull().default("open"),
+  ownerReply: text("owner_reply").notNull().default(""),
+  createdAt: timestamp("created_at").notNull().$defaultFn(() => new Date()),
+  resolvedAt: timestamp("resolved_at"),
 });
